@@ -1,0 +1,9 @@
+# Локальная конфигурация
+.env
+.env.*
+!.env.example
+
+# Результаты сборки
+node_modules/
+dist/
+target/
