@@ -1,6 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
 const webUrl = "http://127.0.0.1:3100";
+const apiPort = 8100;
+const apiUrl = `http://127.0.0.1:${apiPort}`;
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -10,14 +12,20 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "npm run start",
+      command: "npm run build && npm run start",
       url: webUrl + "/health",
-      env: { HOSTNAME: "127.0.0.1", PORT: "3100" },
+      timeout: 120_000,
+      env: {
+        HOSTNAME: "127.0.0.1",
+        PORT: "3100",
+        SYNAPSEX_E2E: "1",
+        SYNAPSEX_API_PORT: String(apiPort),
+      },
     },
     {
-      command: "uv run --locked uvicorn synapsex.bootstrap.app:app --host 127.0.0.1 --port 8000",
+      command: `uv run --locked uvicorn synapsex.bootstrap.app:app --host 127.0.0.1 --port ${apiPort}`,
       cwd: "../api",
-      url: "http://127.0.0.1:8000/api/v1/health",
+      url: apiUrl + "/api/v1/health",
     },
   ],
 });
