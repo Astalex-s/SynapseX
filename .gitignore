@@ -1,10 +1,16 @@
-# Локальная конфигурация
 .env
 .env.*
 !.env.example
-
-# Результаты сборки
 node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+playwright-report/
+test-results/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 dist/
-target/
-/src-tauri/gen/schemas/
+*.egg-info/

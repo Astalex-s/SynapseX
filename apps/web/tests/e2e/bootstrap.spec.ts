@@ -1,0 +1,21 @@
+import { expect, test } from "@playwright/test";
+
+test("opens the web entry and reaches FastAPI through the same origin", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "SynapseX" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  for (const width of [320, 2560]) {
+    await page.setViewportSize({ width, height: 768 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+  }
+  const health = await page.evaluate(async () => {
+    const response = await fetch("/api/v1/health");
+    return { status: response.status, body: await response.json() };
+  });
+
+  expect(health).toEqual({ status: 200, body: { status: "ok" } });
+});

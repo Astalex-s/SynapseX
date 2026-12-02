@@ -1,0 +1,14 @@
+# Include only inputs needed to build the web image.
+**
+!package.json
+!package-lock.json
+!packages/
+!packages/api-client/
+!packages/api-client/package.json
+!apps/
+!apps/web/
+!apps/web/package.json
+!apps/web/next.config.ts
+!apps/web/tsconfig.json
+!apps/web/src/
+!apps/web/src/**

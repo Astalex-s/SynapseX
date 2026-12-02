@@ -1,0 +1,25 @@
+:root {
+  color-scheme: dark;
+  --surface: #171719;
+  --text: #f4ede5;
+}
+
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  display: grid;
+  min-block-size: 100dvh;
+  place-items: center;
+  padding-inline: 1rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(2rem, 7vw, 3.75rem);
+  letter-spacing: -0.07em;
+}
