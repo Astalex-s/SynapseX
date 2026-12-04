@@ -28,6 +28,7 @@ calendar_events = Table(
     Column("starts_at", DateTime(timezone=True), nullable=False),
     Column("ends_at", DateTime(timezone=True), nullable=False),
     Column("creation_digest", LargeBinary, nullable=False),
+    Column("recurrence", JSONB(none_as_null=True)),
     Column("version", BigInteger, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),

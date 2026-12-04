@@ -58,7 +58,7 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
   async function save(payload: EventInput, entry: CalendarEvent | null, key: string) {
     try {
       if (entry) {
-        await write<CalendarEvent>(`${url}/${entry.id}`, payload, "PATCH", { "If-Match": `"${entry.version}"` });
+        await write<CalendarEvent>(`${url}/${entry.series?.id ?? entry.id}`, payload, "PATCH", { "If-Match": `"${entry.version}"` });
       } else {
         await write<CalendarEvent>(url, payload, "POST", { "Idempotency-Key": key });
       }
@@ -67,12 +67,12 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
       if (failure instanceof WorkspaceApiError && failure.status === 409) reload();
       throw failure;
     }
-    setStatus(entry ? "Событие обновлено." : "Событие добавлено.");
+    setStatus(entry?.series ? "Серия обновлена." : entry ? "Событие обновлено." : "Событие добавлено.");
     reload();
   }
 
   async function move(entry: CalendarEvent, day: string) {
-    if (busy || loading) return;
+    if (busy || loading || entry.series) return;
     setError("");
     setStatus("");
     const startsAt = eventInstant(day + localDateTime(entry.starts_at).slice(10));

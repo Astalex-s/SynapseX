@@ -424,6 +424,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            recurrence?: components["schemas"]["EventRecurrence"] | null;
+            series?: components["schemas"]["SeriesOccurrence"] | null;
             /**
              * Starts At
              * Format: date-time
@@ -461,6 +463,7 @@ export interface components {
              * Format: date-time
              */
             ends_at: string;
+            recurrence?: components["schemas"]["EventRecurrence"] | null;
             /**
              * Starts At
              * Format: date-time
@@ -468,6 +471,18 @@ export interface components {
             starts_at: string;
             /** Title */
             title: string;
+        };
+        /** EventRecurrence */
+        EventRecurrence: {
+            /**
+             * Rrule
+             * @enum {string}
+             */
+            rrule: "FREQ=DAILY" | "FREQ=WEEKLY";
+            /** Time Zone */
+            time_zone: string;
+            /** Until */
+            until?: string | null;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -535,6 +550,24 @@ export interface components {
         RevealedSecret: {
             /** Value */
             value: string;
+        };
+        /** SeriesOccurrence */
+        SeriesOccurrence: {
+            /**
+             * Ends At
+             * Format: date-time
+             */
+            ends_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Starts At
+             * Format: date-time
+             */
+            starts_at: string;
         };
         /** SessionInfo */
         SessionInfo: {

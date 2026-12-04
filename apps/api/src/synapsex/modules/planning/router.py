@@ -280,7 +280,7 @@ def calendar_event_router(
         end: UtcDateTime,
         response: Response,
         cookie: SessionCookie = None,
-        after: UUID | None = None,
+        after: PageCursor = None,
         limit: PageLimit = 25,
     ) -> CalendarEventPage:
         authorize_workspace(identity, workspace_id, cookie, origin)

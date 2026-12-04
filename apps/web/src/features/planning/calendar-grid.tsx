@@ -37,7 +37,8 @@ export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMov
         const entries: CalendarEntry[] = [
           ...events.entries.filter((event) =>
             dayStart !== dayEnd && Date.parse(event.starts_at) < Date.parse(dayEnd) && Date.parse(event.ends_at) > Date.parse(dayStart),
-          ).map((event) => ({ kind: "event" as const, event, starts: Date.parse(event.starts_at) >= Date.parse(dayStart) })),
+          ).sort((left, right) => Date.parse(left.starts_at) - Date.parse(right.starts_at))
+            .map((event) => ({ kind: "event" as const, event, starts: Date.parse(event.starts_at) >= Date.parse(dayStart) })),
           ...tasks.filter((task) => task.start_date === day || task.due_date === day)
             .map((task) => ({ kind: "task" as const, task, due: task.due_date === day, starts: task.start_date === day })),
         ];
@@ -71,7 +72,7 @@ export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMov
             {entries.map((entry) => {
               const isTask = entry.kind === "task";
               const item = isTask ? entry.task : entry.event;
-              const draggable = canMove && (isTask ? entry.due : entry.starts && !events.busy);
+              const draggable = canMove && (isTask ? entry.due : entry.starts && !entry.event.series && !events.busy);
               return <li key={`${entry.kind}:${item.id}`}>
                 <button type="button" className={styles.entry} draggable={draggable}
                   data-completed={isTask && entry.task.status === "completed"} data-due={isTask && entry.due}
@@ -95,7 +96,7 @@ export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMov
                   <span>{item.title}</span>
                   <small>{entry.kind === "task"
                     ? entry.due && entry.starts ? "Начало и срок" : entry.due ? "Срок" : "Начало"
-                    : eventTimeLabel(entry.event.starts_at, entry.event.ends_at, dayStart, dayEnd)}</small>
+                    : `${eventTimeLabel(entry.event.starts_at, entry.event.ends_at, dayStart, dayEnd)}${entry.event.series ? " · Повтор" : ""}`}</small>
                 </button>
               </li>;
             })}

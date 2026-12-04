@@ -94,6 +94,26 @@
             "title": "Id",
             "type": "string"
           },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventRecurrence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeriesOccurrence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "starts_at": {
             "format": "date-time",
             "title": "Starts At",
@@ -136,7 +156,6 @@
           "next_cursor": {
             "anyOf": [
               {
-                "format": "uuid",
                 "type": "string"
               },
               {
@@ -179,6 +198,16 @@
             "title": "Ends At",
             "type": "string"
           },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventRecurrence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "starts_at": {
             "format": "date-time",
             "title": "Starts At",
@@ -197,6 +226,43 @@
           "ends_at"
         ],
         "title": "EventInput",
+        "type": "object"
+      },
+      "EventRecurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "rrule": {
+            "enum": [
+              "FREQ=DAILY",
+              "FREQ=WEEKLY"
+            ],
+            "title": "Rrule",
+            "type": "string"
+          },
+          "time_zone": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Time Zone",
+            "type": "string"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          }
+        },
+        "required": [
+          "rrule",
+          "time_zone"
+        ],
+        "title": "EventRecurrence",
         "type": "object"
       },
       "HealthResponse": {
@@ -357,6 +423,32 @@
           "value"
         ],
         "title": "RevealedSecret",
+        "type": "object"
+      },
+      "SeriesOccurrence": {
+        "properties": {
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "SeriesOccurrence",
         "type": "object"
       },
       "SessionInfo": {
@@ -3013,7 +3105,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "format": "uuid",
+                  "maxLength": 180,
                   "type": "string"
                 },
                 {

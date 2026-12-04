@@ -133,6 +133,49 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
             assert left.post(url, json=original, headers=headers).json() == changed.json()
             assert left.get(url, params=period).json()["items"] == []
 
+            recurring = {
+                "title": "Synthetic series",
+                "starts_at": "2027-03-13T14:00:00Z",
+                "ends_at": "2027-03-13T15:00:00Z",
+                "recurrence": {
+                    "rrule": "FREQ=DAILY",
+                    "time_zone": "America/New_York",
+                    "until": "2027-03-14",
+                },
+            }
+            recurring_headers = {**auth, "Idempotency-Key": str(uuid4())}
+            series_response = left.post(url, json=recurring, headers=recurring_headers)
+            assert series_response.status_code == 201
+            series = series_response.json()
+            assert left.post(url, json=recurring, headers=recurring_headers).json() == series
+            window = {"start": "2027-03-13T00:00:00Z", "end": "2027-03-16T00:00:00Z"}
+            first = left.get(url, params={**window, "limit": 1}).json()
+            assert first["items"][0]["starts_at"] == "2027-03-13T14:00:00Z"
+            second = left.get(
+                url, params={**window, "limit": 1, "after": first["next_cursor"]}
+            ).json()
+            occurrence = second["items"][0]
+            assert occurrence["series"]["id"] == series["id"]
+            assert occurrence["starts_at"] == "2027-03-14T13:00:00Z"
+            assert occurrence["ends_at"] == "2027-03-14T14:00:00Z"
+            assert second["next_cursor"] is None
+            assert (
+                left.get(url, params={**window, "after": f"{series['id']},invalid"}).status_code
+                == 400
+            )
+            renamed = left.patch(
+                f"{url}/{series['id']}",
+                json={**recurring, "title": "Renamed series"},
+                headers={**auth, "If-Match": '"1"'},
+            )
+            assert renamed.status_code == 200 and renamed.headers["ETag"] == '"2"'
+            occurrences = left.get(url, params=window).json()["items"]
+            assert [item["title"] for item in occurrences] == ["Renamed series", "Renamed series"]
+            assert [item["id"] for item in occurrences] == [
+                first["items"][0]["id"],
+                occurrence["id"],
+            ]
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships).where(memberships.c.user_id == user).values(role="viewer")
