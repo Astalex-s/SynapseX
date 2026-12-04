@@ -12,6 +12,9 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.service import IdentityService
 from synapsex.modules.planning.inbox import InboxService
 from synapsex.modules.planning.router import inbox_router
+from synapsex.modules.security.encryption import Keyring
+from synapsex.modules.security.router import vault_router
+from synapsex.modules.security.vault import Vault
 
 app = FastAPI(
     title="SynapseX API",
@@ -31,9 +34,12 @@ engine = (
 )
 identity = IdentityService(engine, session_lifetime) if engine is not None else None
 inbox = InboxService(engine) if engine is not None else None
+key_file = environ.get("SYNAPSEX_VAULT_KEY_FILE")
+vault = Vault(engine, Keyring.from_file(key_file)) if engine is not None and key_file else None
 register_problem_handlers(app)
 app.include_router(identity_router(identity, public_origin))
 app.include_router(inbox_router(identity, inbox, public_origin))
+app.include_router(vault_router(identity, vault, public_origin))
 
 
 class HealthResponse(BaseModel):

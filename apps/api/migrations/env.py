@@ -3,8 +3,13 @@ from sqlalchemy import create_engine, pool
 
 from synapsex.identity.database import database_url
 from synapsex.modules.planning.schema import inbox_items
+from synapsex.modules.security.schema import audit_events
 
-metadata = inbox_items.metadata
+metadata = (
+    [inbox_items.metadata]
+    if inbox_items.metadata is audit_events.metadata
+    else [inbox_items.metadata, audit_events.metadata]
+)
 
 migration_url = database_url("SYNAPSEX_MIGRATION_")
 if migration_url is None:

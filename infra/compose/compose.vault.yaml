@@ -1,0 +1,9 @@
+services:
+  api:
+    environment:
+      SYNAPSEX_VAULT_KEY_FILE: /run/secrets/vault_keyring
+    secrets: [vault_keyring]
+
+secrets:
+  vault_keyring:
+    file: ${SYNAPSEX_VAULT_KEY_PATH:?Set the path to the vault keyring outside the release and database backup}

@@ -83,6 +83,17 @@ class IdentityService:
             user = connection.execute(statement).one_or_none()
         return None if user is None else Identity(user.id, user.email)
 
+    def verify_current_password(self, user_id: UUID, password: str) -> bool:
+        with self.engine.connect() as connection:
+            stored = connection.execute(
+                select(users.c.password_hash).where(
+                    users.c.id == user_id, users.c.disabled_at.is_(None)
+                )
+            ).scalar_one_or_none()
+        return (
+            verify_password(self.hasher, stored or self.dummy_hash, password) and stored is not None
+        )
+
     def logout(self, token: str) -> None:
         with self.engine.begin() as connection:
             connection.execute(
