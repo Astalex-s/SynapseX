@@ -1,26 +1,34 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from hashlib import sha256
+from heapq import merge
 from typing import Annotated, Self
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, model_validator
-from sqlalchemy import Engine, literal, or_, select, tuple_, update
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
+from sqlalchemy import Connection, Engine, and_, case, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from synapsex.api_contract import UtcDateTime
 
-from .calendar_recurrence import EventRecurrence, occurrence_starts
+from .calendar_recurrence import EventRecurrence, matches_occurrence, occurrence_starts
 from .inbox import IdempotencyConflict, VersionConflict
-from .schema import calendar_events
+from .schema import calendar_events, recurrence_exceptions
 
 
-class EventInput(BaseModel):
+class EventDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     starts_at: UtcDateTime
     ends_at: UtcDateTime
-    recurrence: EventRecurrence | None = None
 
     @field_validator("title")
     @classmethod
@@ -33,6 +41,14 @@ class EventInput(BaseModel):
     def validate_order(self) -> Self:
         if self.ends_at <= self.starts_at:
             raise ValueError("Окончание должно быть позже начала")
+        return self
+
+
+class EventInput(EventDetails):
+    recurrence: EventRecurrence | None = None
+
+    @model_validator(mode="after")
+    def validate_until(self) -> Self:
         if self.recurrence and self.recurrence.until:
             local_start = self.starts_at.astimezone(ZoneInfo(self.recurrence.time_zone))
             if self.recurrence.until < local_start.date():
@@ -42,8 +58,19 @@ class EventInput(BaseModel):
 
 class SeriesOccurrence(BaseModel):
     id: UUID
+    title: str
     starts_at: UtcDateTime
     ends_at: UtcDateTime
+    original_starts_at: UtcDateTime
+
+
+class OccurrenceChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    original_starts_at: UtcDateTime
+    replacement: EventDetails | None
+
+
+event_overrides = TypeAdapter(list[OccurrenceChange])
 
 
 class CalendarEvent(BaseModel):
@@ -70,6 +97,10 @@ class InvalidEventCursor(Exception):
     pass
 
 
+class CalendarOccurrenceNotFound(Exception):
+    pass
+
+
 def event_values(payload: EventInput) -> dict[str, object]:
     values = payload.model_dump(exclude={"recurrence"})
     values["recurrence"] = (
@@ -87,6 +118,79 @@ def decode_event_cursor(after: str) -> tuple[UUID, datetime | None]:
         return UUID(event_id), instance.astimezone(UTC) if instance is not None else None
     except (ValueError, OverflowError) as error:
         raise InvalidEventCursor from error
+
+
+def write_event(
+    connection: Connection, scope: UUID, event_id: UUID, version: int, values: dict[str, object]
+) -> CalendarEvent:
+    identity = (calendar_events.c.workspace_id == scope, calendar_events.c.id == event_id)
+    row = (
+        connection.execute(
+            update(calendar_events)
+            .where(*identity, calendar_events.c.version == version)
+            .values(**values, version=calendar_events.c.version + 1, updated_at=datetime.now(UTC))
+            .returning(calendar_events)
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        if (
+            connection.execute(select(calendar_events.c.id).where(*identity)).scalar_one_or_none()
+            is None
+        ):
+            raise CalendarEventNotFound
+        raise VersionConflict
+    return CalendarEvent.model_validate(dict(row))
+
+
+def expand_series(
+    base: CalendarEvent,
+    overrides: list[OccurrenceChange],
+    start: datetime,
+    end: datetime,
+    after: datetime | None,
+) -> Iterator[tuple[datetime, CalendarEvent]]:
+    rule = base.recurrence
+    if rule is None:
+        return
+    duration = base.ends_at - base.starts_at
+    altered = {override.original_starts_at: override.replacement for override in overrides}
+    original = (
+        (instant, None)
+        for instant in occurrence_starts(rule, base.starts_at, duration, start, end, after)
+        if instant not in altered
+    )
+    moved = (
+        (instant, replacement)
+        for instant, replacement in sorted(altered.items())
+        if replacement is not None
+        and replacement.starts_at < end
+        and replacement.ends_at > start
+        and (after is None or instant > after)
+        # A redefined series can leave an override whose original date is no longer scheduled.
+        and matches_occurrence(rule, base.starts_at, instant)
+    )
+    for instant, replacement in merge(original, moved, key=lambda item: item[0]):
+        source = SeriesOccurrence(
+            id=base.id,
+            title=base.title,
+            starts_at=base.starts_at,
+            ends_at=base.ends_at,
+            original_starts_at=instant,
+        )
+        # Cursor and identity follow the original slot, even when its visible date changes.
+        fields = (
+            replacement.model_dump()
+            if replacement is not None
+            else {"starts_at": instant, "ends_at": instant + duration}
+        )
+        yield (
+            instant,
+            base.model_copy(
+                update={**fields, "id": uuid5(base.id, instant.isoformat()), "series": source}
+            ),
+        )
 
 
 class CalendarEventService:
@@ -131,12 +235,53 @@ class CalendarEventService:
     def list_period(
         self, scope: UUID, start: datetime, end: datetime, after: str | None, limit: int
     ) -> CalendarEventPage:
+        exceptions = recurrence_exceptions.c
+        event = calendar_events.c
+        related = (exceptions.workspace_id == event.workspace_id, exceptions.event_id == event.id)
+        moved_overlap = and_(exceptions.starts_at < end, exceptions.ends_at > start)
+        has_move_in_period = select(exceptions.event_id).where(*related, moved_overlap).exists()
         conditions = (
             calendar_events.c.workspace_id == scope,
-            calendar_events.c.starts_at < end,
-            or_(calendar_events.c.ends_at > start, calendar_events.c.recurrence.is_not(None)),
+            or_(
+                and_(
+                    event.starts_at < end, or_(event.ends_at > start, event.recurrence.is_not(None))
+                ),
+                and_(event.recurrence.is_not(None), has_move_in_period),
+            ),
         )
-        query = select(calendar_events).where(*conditions)
+        original_overlap = and_(
+            exceptions.original_starts_at < end,
+            exceptions.original_starts_at + (event.ends_at - event.starts_at) > start,
+        )
+        replacement = case(
+            (
+                exceptions.starts_at.is_not(None),
+                func.jsonb_build_object(
+                    "title",
+                    exceptions.title,
+                    "starts_at",
+                    exceptions.starts_at,
+                    "ends_at",
+                    exceptions.ends_at,
+                ),
+            )
+        )
+        overrides = (
+            select(
+                func.jsonb_agg(
+                    func.jsonb_build_object(
+                        "original_starts_at",
+                        exceptions.original_starts_at,
+                        "replacement",
+                        replacement,
+                    )
+                )
+            )
+            .where(*related, or_(original_overlap, moved_overlap))
+            .scalar_subquery()
+        )
+        # Read relevant exceptions with the source rows in the same SQL snapshot.
+        query = select(calendar_events, overrides.label("overrides")).where(*conditions)
         cursor_id, cursor_time = decode_event_cursor(after) if after is not None else (None, None)
         items: list[CalendarEvent] = []
         cursor: str | None = None
@@ -169,55 +314,51 @@ class CalendarEventService:
                     items.append(base)
                     cursor = str(base.id)
                     continue
-                duration = base.ends_at - base.starts_at
                 resume = cursor_time if base.id == cursor_id else None
-                source = SeriesOccurrence(
-                    id=base.id, starts_at=base.starts_at, ends_at=base.ends_at
-                )
-                for instant in occurrence_starts(
-                    base.recurrence, base.starts_at, duration, start, end, resume
+                for instant, occurrence in expand_series(
+                    base,
+                    event_overrides.validate_python(row["overrides"] or []),
+                    start,
+                    end,
+                    resume,
                 ):
                     if len(items) == limit:
                         return CalendarEventPage(items=items, next_cursor=cursor)
-                    items.append(
-                        base.model_copy(
-                            update={
-                                "id": uuid5(base.id, instant.isoformat()),
-                                "starts_at": instant,
-                                "ends_at": instant + duration,
-                                "series": source,
-                            }
-                        )
-                    )
+                    items.append(occurrence)
                     cursor = f"{base.id},{instant.isoformat()}"
         return CalendarEventPage(items=items, next_cursor=None)
 
     def change(
         self, scope: UUID, event_id: UUID, version: int, payload: EventInput
     ) -> CalendarEvent:
-        identity = (calendar_events.c.workspace_id == scope, calendar_events.c.id == event_id)
         with self.engine.begin() as connection:
-            row = (
-                connection.execute(
-                    update(calendar_events)
-                    .where(*identity, calendar_events.c.version == version)
-                    .values(
-                        **event_values(payload),
-                        version=calendar_events.c.version + 1,
-                        updated_at=datetime.now(UTC),
-                    )
-                    .returning(calendar_events)
-                )
-                .mappings()
-                .one_or_none()
+            return write_event(connection, scope, event_id, version, event_values(payload))
+
+    def change_occurrence(
+        self, scope: UUID, event_id: UUID, version: int, payload: OccurrenceChange
+    ) -> CalendarEvent:
+        with self.engine.begin() as connection:
+            # Use the same version lock as series edits. Invalid overrides roll back the bump.
+            base = write_event(connection, scope, event_id, version, {})
+            if base.recurrence is None or not matches_occurrence(
+                base.recurrence, base.starts_at, payload.original_starts_at
+            ):
+                raise CalendarOccurrenceNotFound
+            replacement = (
+                payload.replacement.model_dump()
+                if payload.replacement is not None
+                else {"title": None, "starts_at": None, "ends_at": None}
             )
-            if row is None:
-                if (
-                    connection.execute(
-                        select(calendar_events.c.id).where(*identity)
-                    ).scalar_one_or_none()
-                    is None
-                ):
-                    raise CalendarEventNotFound
-                raise VersionConflict
-            return CalendarEvent.model_validate(dict(row))
+            statement = insert(recurrence_exceptions).values(
+                workspace_id=scope,
+                event_id=event_id,
+                original_starts_at=payload.original_starts_at,
+                **replacement,
+            )
+            connection.execute(
+                statement.on_conflict_do_update(
+                    index_elements=["workspace_id", "event_id", "original_starts_at"],
+                    set_=replacement,
+                )
+            )
+            return base

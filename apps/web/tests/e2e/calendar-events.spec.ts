@@ -84,7 +84,7 @@ test("creates a weekly series and edits its source from a later occurrence", asy
     }
     return route.fulfill({ json: { items: created ? [{
       id: "occurrence", title, starts_at: "2026-03-14T13:00:00Z", ends_at: "2026-03-14T14:00:00Z",
-      version: 1, recurrence, series: { id: "series", ...seriesDate },
+      version: 1, recurrence, series: { id: "series", title, ...seriesDate, original_starts_at: "2026-03-14T13:00:00Z" },
     }] : [], next_cursor: null } });
   });
   await page.route("**/calendar/events/series", (route) => {
@@ -107,10 +107,79 @@ test("creates a weekly series and edits its source from a later occurrence", asy
 
   const occurrence = page.getByRole("button", { name: /Встреча команды 09:00.*Повтор/ });
   await occurrence.click();
-  await expect(dialog.getByRole("heading", { name: "Серия событий" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Повторяющееся событие" })).toBeVisible();
+  await expect(dialog.getByLabel("Начало")).toHaveValue("2026-03-14T09:00");
+  await dialog.getByLabel("Применить изменения").selectOption("series");
   await expect(dialog.getByLabel("Начало")).toHaveValue("2026-03-07T09:00");
   await dialog.getByLabel("Название").fill("Планёрка команды");
   await dialog.getByRole("button", { name: "Сохранить всю серию" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("button", { name: /Планёрка команды 09:00.*Повтор/ })).toBeVisible();
+});
+
+test("moves one occurrence by mouse and form, then skips it while the next repeat remains", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-03-14T16:00:00Z"));
+  const original = "2026-03-14T13:00:00Z";
+  const title = "Встреча проекта";
+  const series = {
+    id: "series", title, starts_at: "2026-03-07T14:00:00Z", ends_at: "2026-03-07T15:00:00Z",
+    original_starts_at: original,
+  };
+  const recurrence = { rrule: "FREQ=WEEKLY", time_zone: "America/New_York" };
+  let version = 1;
+  let replacement: components["schemas"]["EventDetails"] | null = {
+    title, starts_at: original, ends_at: "2026-03-14T14:00:00Z",
+  };
+  await page.route("**/api/v1/workspaces/example", (route) =>
+    route.fulfill({ json: { name: "Планирование", role: "owner" } }));
+  await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route("**/api/v1/workspaces/example/tasks/calendar?*", (route) =>
+    route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.route("**/api/v1/workspaces/example/calendar/events?*", (route) => {
+    const neighbor = {
+      id: "neighbor", title, starts_at: "2026-03-21T13:00:00Z", ends_at: "2026-03-21T14:00:00Z",
+      version, recurrence, series: { ...series, original_starts_at: "2026-03-21T13:00:00Z" },
+    };
+    const items = replacement
+      ? [{ id: "occurrence", ...replacement, version, recurrence, series }, neighbor]
+      : [neighbor];
+    return route.fulfill({ json: { items, next_cursor: null } });
+  });
+  await page.route("**/calendar/events/series/occurrence", (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    expect(route.request().headers()["if-match"]).toBe(`"${version}"`);
+    const mutation: components["schemas"]["OccurrenceChange"] = route.request().postDataJSON();
+    expect(mutation.original_starts_at).toBe(original);
+    if (version === 1) expect(mutation.replacement?.starts_at).toBe("2026-03-15T13:00:00.000Z");
+    if (version === 2) expect(mutation.replacement?.starts_at).toBe("2026-03-16T13:30:00.000Z");
+    if (version === 3) expect(mutation.replacement).toBeNull();
+    replacement = mutation.replacement;
+    return route.fulfill({ json: { ...series, version: ++version } });
+  });
+
+  await page.goto("/workspace/example#calendar");
+  await page.getByRole("button", { name: "Месяц", exact: true }).click();
+  const grid = page.getByRole("list", { name: "Дни календаря" });
+  const cell = (date: string) => grid.locator(":scope > li").filter({ has: page.locator(`time[datetime="${date}"]`) });
+  const entry = /Встреча проекта .*Повтор/;
+  const firstSlot = cell("2026-03-14").getByRole("button", { name: entry });
+  const dragTarget = cell("2026-03-15");
+  await firstSlot.dragTo(dragTarget);
+  const moved = dragTarget.getByRole("button", { name: entry });
+  await expect(moved).toBeVisible();
+  await expect(firstSlot).toHaveCount(0);
+  const dialog = page.getByRole("dialog");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await moved.press("Enter");
+  await dialog.getByLabel("Начало").fill("2026-03-16T09:30");
+  await dialog.getByLabel("Окончание").fill("2026-03-16T10:30");
+  await dialog.getByRole("button", { name: "Сохранить этот повтор" }).click();
+  await expect(dialog).toBeHidden();
+  const formTarget = cell("2026-03-16").getByRole("button", { name: entry });
+  await formTarget.click();
+  await dialog.getByRole("button", { name: "Пропустить этот повтор" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(formTarget).toHaveCount(0);
+  await expect(cell("2026-03-21").getByRole("button", { name: entry })).toBeVisible();
+  expect(version).toBe(4);
 });

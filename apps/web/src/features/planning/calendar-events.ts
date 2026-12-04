@@ -5,6 +5,7 @@ import { eventInstant, localDateTime, localMidnight } from "./event-time";
 
 export type CalendarEvent = components["schemas"]["CalendarEvent"];
 export type EventInput = components["schemas"]["EventInput"];
+export type EventDetails = components["schemas"]["EventDetails"];
 type EventPage = components["schemas"]["CalendarEventPage"];
 
 export function useCalendarEvents(workspaceId: string, start: string, end: string) {
@@ -72,7 +73,7 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
   }
 
   async function move(entry: CalendarEvent, day: string) {
-    if (busy || loading || entry.series) return;
+    if (busy || loading) return;
     setError("");
     setStatus("");
     const startsAt = eventInstant(day + localDateTime(entry.starts_at).slice(10));
@@ -84,7 +85,9 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
     const endsAt = new Date(Date.parse(startsAt) + duration).toISOString();
     setBusy(true);
     try {
-      await save({ title: entry.title, starts_at: startsAt, ends_at: endsAt }, entry, "");
+      const replacement = { title: entry.title, starts_at: startsAt, ends_at: endsAt };
+      if (entry.series) await saveOccurrence(entry, replacement);
+      else await save(replacement, entry, "");
     } catch (failure) {
       setError(workspaceErrorMessage(failure));
     } finally {
@@ -92,5 +95,22 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
     }
   }
 
-  return { events, after, loading, busy, error, status, reload, more, save, move };
+  async function saveOccurrence(entry: CalendarEvent, replacement: EventDetails | null) {
+    if (!entry.series) throw new Error("Missing series for occurrence update");
+    try {
+      await write<CalendarEvent>(
+        `${url}/${entry.series.id}/occurrence`,
+        { original_starts_at: entry.series.original_starts_at, replacement },
+        "PATCH",
+        { "If-Match": `"${entry.version}"` },
+      );
+    } catch (failure) {
+      if (failure instanceof WorkspaceApiError && failure.status === 409) reload();
+      throw failure;
+    }
+    setStatus(replacement ? "Повтор обновлён." : "Повтор пропущен.");
+    reload();
+  }
+
+  return { events, after, loading, busy, error, status, reload, more, save, move, saveOccurrence };
 }

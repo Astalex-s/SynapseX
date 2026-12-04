@@ -22,8 +22,10 @@ from .calendar_events import (
     CalendarEventNotFound,
     CalendarEventPage,
     CalendarEventService,
+    CalendarOccurrenceNotFound,
     EventInput,
     InvalidEventCursor,
+    OccurrenceChange,
 )
 from .inbox import (
     IdempotencyConflict,
@@ -340,6 +342,32 @@ def calendar_event_router(
             raise ApiProblem(404, "event_not_found", "Событие не найдено") from error
         except VersionConflict as error:
             raise ApiProblem(409, "version_conflict", "Событие уже изменилось") from error
+        return with_version(response, event)
+
+    @router.patch(
+        "/{event_id}/occurrence",
+        operation_id="update_calendar_occurrence",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def update_occurrence(
+        workspace_id: UUID,
+        event_id: UUID,
+        payload: OccurrenceChange,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> CalendarEvent:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            event = service().change_occurrence(
+                workspace_id, event_id, read_version_tag(if_match), payload
+            )
+        except (CalendarEventNotFound, CalendarOccurrenceNotFound) as error:
+            raise ApiProblem(404, "occurrence_not_found", "Повтор не найден") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Серия уже изменилась") from error
         return with_version(response, event)
 
     return router

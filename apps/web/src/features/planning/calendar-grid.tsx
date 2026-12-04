@@ -72,7 +72,7 @@ export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMov
             {entries.map((entry) => {
               const isTask = entry.kind === "task";
               const item = isTask ? entry.task : entry.event;
-              const draggable = canMove && (isTask ? entry.due : entry.starts && !entry.event.series && !events.busy);
+              const draggable = canMove && (isTask ? entry.due : entry.starts && !events.busy);
               return <li key={`${entry.kind}:${item.id}`}>
                 <button type="button" className={styles.entry} draggable={draggable}
                   data-completed={isTask && entry.task.status === "completed"} data-due={isTask && entry.due}

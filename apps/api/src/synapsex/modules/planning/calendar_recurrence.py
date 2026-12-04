@@ -22,6 +22,41 @@ class EventRecurrence(BaseModel):
         return key
 
 
+def recurrence_step(rule: EventRecurrence) -> int:
+    return 1 if rule.rrule == "FREQ=DAILY" else 7
+
+
+def occurrence_on(
+    first: datetime, local_first: datetime, day: date, zone: ZoneInfo
+) -> datetime | None:
+    if day == local_first.date():
+        return first
+    local = datetime.combine(day, local_first.time(), tzinfo=zone).replace(fold=0)
+    candidate = local.astimezone(UTC)
+    # RFC 5545 omits nonexistent wall times and uses the first instant of a repeated hour.
+    return (
+        candidate
+        if candidate.astimezone(zone).replace(tzinfo=None) == local.replace(tzinfo=None)
+        else None
+    )
+
+
+def matches_occurrence(rule: EventRecurrence, first: datetime, target: datetime) -> bool:
+    if target < first:
+        return False
+    zone = ZoneInfo(rule.time_zone)
+    local_first = first.astimezone(zone)
+    day = target.astimezone(zone).date()
+    offset = (day - local_first.date()).days
+    if (
+        offset < 0
+        or offset % recurrence_step(rule)
+        or (rule.until is not None and day > rule.until)
+    ):
+        return False
+    return occurrence_on(first, local_first, day, zone) == target
+
+
 def occurrence_starts(
     rule: EventRecurrence,
     first: datetime,
@@ -33,7 +68,7 @@ def occurrence_starts(
     zone = ZoneInfo(rule.time_zone)
     local_first = first.astimezone(zone)
     first_day = local_first.date()
-    step = 1 if rule.rrule == "FREQ=DAILY" else 7
+    step = recurrence_step(rule)
     # Jump to the requested window. An event that began earlier may still overlap it.
     earliest = first if duration >= start - first else start - duration
     if after is not None:
@@ -45,13 +80,10 @@ def occurrence_starts(
     last_offset = (last_day - first_day).days
     for offset in range(begin_offset - begin_offset % step, last_offset + 1, step):
         day = first_day + timedelta(days=offset)
-        local = datetime.combine(day, local_first.time(), tzinfo=zone).replace(fold=0)
-        candidate = first if offset == 0 else local.astimezone(UTC)
-        # RFC 5545 omits nonexistent wall times and uses the first instant of a repeated hour.
-        if offset and candidate.astimezone(zone).replace(tzinfo=None) != local.replace(tzinfo=None):
-            continue
+        candidate = occurrence_on(first, local_first, day, zone)
         if (
-            candidate < end
+            candidate is not None
+            and candidate < end
             and start - candidate < duration
             and (after is None or candidate > after)
         ):

@@ -14,7 +14,7 @@ from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.planning.calendar_events import CalendarEventService
 from synapsex.modules.planning.router import calendar_event_router
-from synapsex.modules.planning.schema import calendar_events
+from synapsex.modules.planning.schema import calendar_events, recurrence_exceptions
 
 ORIGIN = "https://synapsex.test"
 PASSWORD = "synthetic-only-calendar-test-password"
@@ -176,6 +176,58 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
                 occurrence["id"],
             ]
 
+            exception_url = f"{url}/{series['id']}/occurrence"
+            original_slot = occurrences[0]["series"]["original_starts_at"]
+            replacement = {
+                "title": "Moved before the series",
+                "starts_at": "2027-03-12T14:00:00Z",
+                "ends_at": "2027-03-12T15:00:00Z",
+            }
+            move = {"original_starts_at": original_slot, "replacement": replacement}
+            match = {**auth, "If-Match": '"2"'}
+            invalid = left.patch(
+                exception_url,
+                headers=match,
+                json={**move, "original_starts_at": "2027-03-13T14:01:00Z"},
+            )
+            assert invalid.status_code == 404
+            moved = left.patch(exception_url, headers=match, json=move)
+            assert moved.status_code == 200 and moved.headers["ETag"] == '"3"'
+            assert left.patch(exception_url, headers=match, json=move).status_code == 409
+            assert (
+                right.patch(
+                    exception_url,
+                    headers={
+                        "Origin": ORIGIN,
+                        "X-CSRF-Token": right.get("/api/v1/session").json()["csrf_token"],
+                        "If-Match": '"3"',
+                    },
+                    json=move,
+                ).status_code
+                == 404
+            )
+            assert [item["id"] for item in left.get(url, params=window).json()["items"]] == [
+                occurrences[1]["id"]
+            ]
+            earlier = {"start": "2027-03-12T00:00:00Z", "end": "2027-03-13T00:00:00Z"}
+            moved_instance = left.get(url, params=earlier).json()["items"]
+            assert len(moved_instance) == 1
+            assert moved_instance[0]["id"] == occurrences[0]["id"]
+            assert moved_instance[0]["series"]["original_starts_at"] == original_slot
+            assert moved_instance[0]["starts_at"] == replacement["starts_at"]
+            assert moved_instance[0]["series"]["title"] == "Renamed series"
+
+            skip = left.patch(
+                exception_url,
+                headers={**auth, "If-Match": '"3"'},
+                json={"original_starts_at": original_slot, "replacement": None},
+            )
+            assert skip.status_code == 200 and skip.headers["ETag"] == '"4"'
+            assert left.get(url, params=earlier).json()["items"] == []
+            assert [item["id"] for item in left.get(url, params=window).json()["items"]] == [
+                occurrences[1]["id"]
+            ]
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships).where(memberships.c.user_id == user).values(role="viewer")
@@ -187,6 +239,9 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
             )
     finally:
         with owner.begin() as connection:
+            connection.execute(
+                delete(recurrence_exceptions).where(recurrence_exceptions.c.workspace_id == scope)
+            )
             connection.execute(
                 delete(calendar_events).where(calendar_events.c.workspace_id == scope)
             )

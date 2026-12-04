@@ -4,7 +4,11 @@ import pytest
 from pydantic import ValidationError
 
 from synapsex.modules.planning.calendar_events import EventInput
-from synapsex.modules.planning.calendar_recurrence import EventRecurrence, occurrence_starts
+from synapsex.modules.planning.calendar_recurrence import (
+    EventRecurrence,
+    matches_occurrence,
+    occurrence_starts,
+)
 
 
 def test_event_normalizes_offsets_across_clock_change() -> None:
@@ -63,3 +67,11 @@ def test_weekly_series_uses_first_repeated_hour_and_resumes_after_cursor() -> No
     assert list(occurrence_starts(rule, first, duration, first, end, repeated_hour)) == [
         datetime(2026, 11, 8, 6, 30, tzinfo=UTC)
     ]
+
+
+def test_exception_targets_only_the_scheduled_instant_in_a_repeated_hour() -> None:
+    rule = EventRecurrence(rrule="FREQ=WEEKLY", time_zone="America/New_York")
+    first = datetime(2026, 10, 25, 5, 30, tzinfo=UTC)
+    assert matches_occurrence(rule, first, datetime(2026, 11, 1, 5, 30, tzinfo=UTC))
+    assert not matches_occurrence(rule, first, datetime(2026, 11, 1, 6, 30, tzinfo=UTC))
+    assert not matches_occurrence(rule, first, datetime(2026, 11, 2, 6, 30, tzinfo=UTC))

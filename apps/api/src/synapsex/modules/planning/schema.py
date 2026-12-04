@@ -39,6 +39,29 @@ calendar_events = Table(
     Index("ix_calendar_events_workspace_start", "workspace_id", "starts_at", "id"),
 )
 
+recurrence_exceptions = Table(
+    "recurrence_exceptions",
+    metadata,
+    Column("workspace_id", Uuid, primary_key=True),
+    Column("event_id", Uuid, primary_key=True),
+    Column("original_starts_at", DateTime(timezone=True), primary_key=True),
+    Column("title", Text),
+    Column("starts_at", DateTime(timezone=True)),
+    Column("ends_at", DateTime(timezone=True)),
+    ForeignKeyConstraint(
+        ["workspace_id", "event_id"],
+        ["calendar_events.workspace_id", "calendar_events.id"],
+        name="fk_recurrence_exception_event",
+    ),
+    CheckConstraint(
+        "(title IS NULL AND starts_at IS NULL AND ends_at IS NULL) OR "
+        "(title IS NOT NULL AND char_length(title) BETWEEN 1 AND 200 "
+        "AND starts_at IS NOT NULL AND ends_at IS NOT NULL AND ends_at > starts_at)",
+        name="recurrence_exception_replacement",
+    ),
+    Index("ix_recurrence_exceptions_workspace_start", "workspace_id", "starts_at", "event_id"),
+)
+
 inbox_items = Table(
     "inbox_items",
     metadata,
