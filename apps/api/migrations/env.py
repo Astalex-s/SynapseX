@@ -2,7 +2,9 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from synapsex.identity.database import database_url
-from synapsex.identity.schema import metadata
+from synapsex.modules.planning.schema import inbox_items
+
+metadata = inbox_items.metadata
 
 migration_url = database_url("SYNAPSEX_MIGRATION_")
 if migration_url is None:

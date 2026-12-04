@@ -2,15 +2,16 @@ from datetime import timedelta
 from os import environ
 from typing import Literal
 
-from fastapi import FastAPI, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Response
 from pydantic import BaseModel
 from sqlalchemy import create_engine
 
+from synapsex.api_contract import register_problem_handlers
 from synapsex.identity.database import database_url
 from synapsex.identity.router import identity_router
 from synapsex.identity.service import IdentityService
+from synapsex.modules.planning.inbox import InboxService
+from synapsex.modules.planning.router import inbox_router
 
 app = FastAPI(
     title="SynapseX API",
@@ -23,23 +24,16 @@ app = FastAPI(
 identity_database = database_url()
 public_origin = environ.get("SYNAPSEX_PUBLIC_ORIGIN", "https://localhost")
 session_lifetime = timedelta(hours=12)
-identity = (
-    IdentityService(
-        create_engine(identity_database, pool_pre_ping=True, hide_parameters=True), session_lifetime
-    )
+engine = (
+    create_engine(identity_database, pool_pre_ping=True, hide_parameters=True)
     if identity_database
     else None
 )
+identity = IdentityService(engine, session_lifetime) if engine is not None else None
+inbox = InboxService(engine) if engine is not None else None
+register_problem_handlers(app)
 app.include_router(identity_router(identity, public_origin))
-
-
-@app.exception_handler(RequestValidationError)
-async def invalid_input(request: Request, error: RequestValidationError) -> JSONResponse:
-    # Validation errors can contain the submitted password in their input field.
-    details = [
-        {"loc": item["loc"], "msg": item["msg"], "type": item["type"]} for item in error.errors()
-    ]
-    return JSONResponse({"detail": details}, status_code=422, headers={"Cache-Control": "no-store"})
+app.include_router(inbox_router(identity, inbox, public_origin))
 
 
 class HealthResponse(BaseModel):

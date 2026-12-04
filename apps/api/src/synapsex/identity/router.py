@@ -5,6 +5,8 @@ from uuid import UUID
 from fastapi import APIRouter, Cookie, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from synapsex.api_contract import problem_responses
+
 from .credentials import csrf_token
 from .service import Identity, IdentityService, Workspace
 
@@ -27,39 +29,50 @@ class SessionInfo(BaseModel):
     csrf_token: str
 
 
+def require_origin(origin: str | None, public_origin: str) -> None:
+    if origin != public_origin:
+        raise HTTPException(403, "Недопустимый источник запроса")
+
+
+def require_session(service: IdentityService | None, token: str | None) -> tuple[str, Identity]:
+    if token is not None:
+        if service is None:
+            raise HTTPException(503, "Вход пока недоступен")
+        identity = service.authenticate(token)
+        if identity is not None:
+            return token, identity
+    raise HTTPException(401, "Войдите в SynapseX")
+
+
+def require_csrf(token: str, csrf: str | None) -> None:
+    if csrf is None or not hmac.compare_digest(csrf.encode(), csrf_token(token).encode()):
+        raise HTTPException(403, "Проверка CSRF не пройдена")
+
+
 def identity_router(service: IdentityService | None, public_origin: str) -> APIRouter:
-    router = APIRouter(prefix="/api/v1", tags=["identity"])
+    router = APIRouter(
+        prefix="/api/v1", tags=["identity"], responses=problem_responses(401, 403, 404, 422, 503)
+    )
 
     def configured_service() -> IdentityService:
         if service is None:
             raise HTTPException(503, "Вход пока недоступен")
         return service
 
-    def require_origin(origin: str | None) -> None:
-        if origin != public_origin:
-            raise HTTPException(403, "Недопустимый источник запроса")
-
-    def require_session(token: str | None) -> tuple[str, Identity]:
-        if token is not None:
-            identity = configured_service().authenticate(token)
-            if identity is not None:
-                return token, identity
-        raise HTTPException(401, "Войдите в SynapseX")
-
     @router.post("/session", operation_id="create_session", status_code=204)
     def login(
         body: LoginInput, origin: OriginHeader = None, cookie: SessionCookie = None
     ) -> Response:
-        require_origin(origin)
-        service = configured_service()
-        token = service.login(body.email, body.password, cookie)
+        require_origin(origin, public_origin)
+        configured = configured_service()
+        token = configured.login(body.email, body.password, cookie)
         if token is None:
             raise HTTPException(401, "Неверные данные для входа")
         response = Response(status_code=204, headers={"Cache-Control": "no-store"})
         response.set_cookie(
             COOKIE_NAME,
             token,
-            max_age=int(service.session_lifetime.total_seconds()),
+            max_age=int(configured.session_lifetime.total_seconds()),
             secure=True,
             httponly=True,
             samesite="lax",
@@ -68,7 +81,7 @@ def identity_router(service: IdentityService | None, public_origin: str) -> APIR
 
     @router.get("/session", operation_id="get_session")
     def current_session(response: Response, cookie: SessionCookie = None) -> SessionInfo:
-        token, identity = require_session(cookie)
+        token, identity = require_session(service, cookie)
         response.headers["Cache-Control"] = "no-store"
         return SessionInfo(
             user_id=identity.user_id, email=identity.email, csrf_token=csrf_token(token)
@@ -78,10 +91,9 @@ def identity_router(service: IdentityService | None, public_origin: str) -> APIR
     def logout(
         origin: OriginHeader = None, cookie: SessionCookie = None, csrf: CsrfHeader = None
     ) -> Response:
-        require_origin(origin)
-        token, _ = require_session(cookie)
-        if csrf is None or not hmac.compare_digest(csrf.encode(), csrf_token(token).encode()):
-            raise HTTPException(403, "Проверка CSRF не пройдена")
+        require_origin(origin, public_origin)
+        token, _ = require_session(service, cookie)
+        require_csrf(token, csrf)
         configured_service().logout(token)
         response = Response(status_code=204, headers={"Cache-Control": "no-store"})
         response.delete_cookie(COOKIE_NAME, secure=True, httponly=True, samesite="lax")
@@ -91,7 +103,7 @@ def identity_router(service: IdentityService | None, public_origin: str) -> APIR
     def list_workspaces(
         response: Response, cookie: SessionCookie = None, after: UUID | None = None
     ) -> list[Workspace]:
-        _, identity = require_session(cookie)
+        _, identity = require_session(service, cookie)
         response.headers["Cache-Control"] = "no-store"
         return configured_service().visible_workspaces(identity.user_id, after=after)
 
@@ -99,7 +111,7 @@ def identity_router(service: IdentityService | None, public_origin: str) -> APIR
     def get_workspace(
         workspace_id: UUID, response: Response, cookie: SessionCookie = None
     ) -> Workspace:
-        _, identity = require_session(cookie)
+        _, identity = require_session(service, cookie)
         results = configured_service().visible_workspaces(
             identity.user_id, workspace_id=workspace_id
         )

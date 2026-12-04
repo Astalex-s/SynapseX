@@ -1,0 +1,185 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from argon2 import PasswordHasher
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, delete, insert, select, update
+from sqlalchemy.exc import IntegrityError, ProgrammingError
+
+from synapsex.api_contract import register_problem_handlers
+from synapsex.identity.router import identity_router
+from synapsex.identity.schema import memberships, sessions, users, workspaces
+from synapsex.identity.service import IdentityService
+from synapsex.modules.planning.inbox import InboxService
+from synapsex.modules.planning.router import inbox_router
+from synapsex.modules.planning.schema import inbox_creations, inbox_items
+
+ORIGIN = "https://synapsex.test"
+PASSWORD = "synthetic-only-inbox-test-password"
+
+
+def test_postgresql_inbox_contract() -> None:
+    owner_url = os.getenv("SYNAPSEX_TEST_MIGRATION_DATABASE_URL")
+    runtime_url = os.getenv("SYNAPSEX_TEST_DATABASE_URL")
+    if not owner_url or not runtime_url:
+        pytest.skip("Set both connection URLs for an isolated, migrated test PostgreSQL")
+    owner = create_engine(owner_url, hide_parameters=True)
+    runtime = create_engine(runtime_url, hide_parameters=True)
+    first, second, first_space, second_space = (uuid4() for _ in range(4))
+    user_ids = [first, second]
+    space_ids = [first_space, second_space]
+    hashed = PasswordHasher().hash(PASSWORD)
+    with owner.begin() as connection:
+        for user, scope in zip(user_ids, space_ids, strict=True):
+            connection.execute(
+                insert(users).values(
+                    id=user,
+                    email=f"{user}@example.test",
+                    password_hash=hashed,
+                )
+            )
+            connection.execute(insert(workspaces).values(id=scope, name="Synthetic"))
+            connection.execute(
+                insert(memberships).values(
+                    user_id=user,
+                    workspace_id=scope,
+                    role="owner",
+                )
+            )
+    identity = IdentityService(runtime, timedelta(hours=12))
+    api = FastAPI()
+    register_problem_handlers(api)
+    api.include_router(identity_router(identity, ORIGIN))
+    api.include_router(inbox_router(identity, InboxService(runtime), ORIGIN))
+
+    try:
+        with TestClient(api, base_url=ORIGIN) as left, TestClient(api, base_url=ORIGIN) as right:
+            first_url = f"/api/v1/workspaces/{first_space}/inbox"
+            second_url = f"/api/v1/workspaces/{second_space}/inbox"
+            assert left.get(first_url).status_code == 401
+            for client, user in [(left, first), (right, second)]:
+                assert (
+                    client.post(
+                        "/api/v1/session",
+                        headers={"Origin": ORIGIN},
+                        json={
+                            "email": f"{user}@example.test",
+                            "password": PASSWORD,
+                        },
+                    ).status_code
+                    == 204
+                )
+            csrf = left.get("/api/v1/session").json()["csrf_token"]
+            key = str(uuid4())
+            auth = {"Origin": ORIGIN, "X-CSRF-Token": csrf}
+            headers = {**auth, "Idempotency-Key": key}
+            payload = {"body": "Synthetic first item"}
+            assert (
+                left.post(first_url, json=payload, headers={"Idempotency-Key": key}).status_code
+                == 403
+            )
+            rejected = left.post(first_url, json={"body": "\x00private-test"}, headers=headers)
+            assert rejected.status_code == 422 and "private-test" not in rejected.text
+
+            def submit() -> dict[str, object]:
+                result = left.post(first_url, headers=headers, json=payload)
+                assert result.status_code == 201
+                assert result.headers["ETag"] == '"1"'
+                assert result.headers["Cache-Control"] == "no-store"
+                output: dict[str, object] = result.json()
+                return output
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                created, replay = list(pool.map(lambda _: submit(), range(2)))
+            assert created == replay
+            url = f"{first_url}/{created['id']}"
+            assert left.get(first_url).json()["items"] == [created]
+            assert right.get(url).status_code == 404
+            foreign = right.get(f"{second_url}/{created['id']}")
+            missing = right.get(f"{second_url}/{uuid4()}")
+            assert foreign.status_code == missing.status_code == 404
+            assert foreign.json()["code"] == missing.json()["code"] == "inbox_item_not_found"
+            assert right.get(second_url).json()["items"] == []
+
+            conflicting_key = left.post(first_url, headers=headers, json={"body": "Different"})
+            assert conflicting_key.status_code == 409
+            assert conflicting_key.json()["code"] == "idempotency_conflict"
+            assert left.patch(url, headers=auth, json=payload).status_code == 428
+            update_headers = {**auth, "If-Match": '"1"'}
+            edited = left.patch(url, headers=update_headers, json={"body": "Updated"})
+            assert edited.status_code == 200 and edited.headers["ETag"] == '"2"'
+            stale = left.patch(url, headers=update_headers, json={"body": "Stale edit"})
+            assert stale.status_code == 409
+            assert stale.headers["content-type"] == "application/problem+json"
+            assert stale.json()["code"] == "version_conflict"
+            assert stale.json()["request_id"] == stale.headers["X-Request-ID"]
+            assert left.get(url).json()["body"] == "Updated"
+            assert submit() == created
+
+            next_item = left.post(
+                first_url,
+                headers={**auth, "Idempotency-Key": str(uuid4())},
+                json={"body": "Second"},
+            )
+            assert next_item.status_code == 201
+            page = left.get(first_url, params={"limit": 1}).json()
+            assert page["items"] == [next_item.json()]
+            assert left.get(
+                first_url, params={"limit": 1, "cursor": page["next_cursor"]}
+            ).json() == {
+                "items": [edited.json()],
+                "next_cursor": None,
+            }
+            assert right.get(second_url, params={"cursor": page["next_cursor"]}).status_code == 400
+            assert left.get(first_url, params={"limit": 101}).status_code == 422
+
+            with owner.begin() as connection:
+                connection.execute(
+                    update(memberships)
+                    .where(
+                        memberships.c.user_id == first,
+                    )
+                    .values(role="viewer")
+                )
+            assert left.get(url).status_code == 200
+            assert left.post(first_url, headers=headers, json=payload).status_code == 403
+            assert left.patch(url, headers=update_headers, json=payload).status_code == 403
+
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            with runtime.begin() as connection:
+                connection.execute(
+                    delete(inbox_items).where(inbox_items.c.workspace_id == first_space)
+                )
+        with pytest.raises(IntegrityError, match="fk_inbox_creation_item"):
+            with owner.begin() as connection:
+                item_id = connection.execute(
+                    select(inbox_items.c.id)
+                    .where(inbox_items.c.workspace_id == first_space)
+                    .limit(1)
+                ).scalar_one()
+                connection.execute(
+                    insert(inbox_creations).values(
+                        workspace_id=second_space,
+                        actor_id=second,
+                        idempotency_key=uuid4(),
+                        item_id=item_id,
+                        body_digest=bytes(32),
+                        response={},
+                    )
+                )
+    finally:
+        with owner.begin() as connection:
+            connection.execute(
+                delete(inbox_creations).where(inbox_creations.c.workspace_id.in_(space_ids))
+            )
+            connection.execute(delete(inbox_items).where(inbox_items.c.workspace_id.in_(space_ids)))
+            connection.execute(delete(sessions).where(sessions.c.user_id.in_(user_ids)))
+            connection.execute(delete(memberships).where(memberships.c.user_id.in_(user_ids)))
+            connection.execute(delete(workspaces).where(workspaces.c.id.in_(space_ids)))
+            connection.execute(delete(users).where(users.c.id.in_(user_ids)))
+        runtime.dispose()
+        owner.dispose()
