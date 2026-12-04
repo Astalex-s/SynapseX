@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+/docs/
 node_modules/
 .next/
 .next-e2e/
