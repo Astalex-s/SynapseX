@@ -352,6 +352,27 @@ class TaskService:
             next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
         )
 
+    def list_calendar(
+        self, scope: UUID, start: date, end: date, after: UUID | None, limit: int
+    ) -> TaskPage:
+        # Half-open bounds let adjacent periods meet without sharing a boundary day.
+        query = task_rows.where(
+            tasks.c.workspace_id == scope,
+            tasks.c.archived_at.is_(None),
+            or_(
+                and_(tasks.c.start_date >= start, tasks.c.start_date < end),
+                and_(tasks.c.due_date >= start, tasks.c.due_date < end),
+            ),
+        )
+        if after is not None:
+            query = query.where(tasks.c.id > after)
+        with self.engine.connect() as connection:
+            rows = connection.execute(query.order_by(tasks.c.id).limit(limit + 1)).mappings().all()
+        return TaskPage(
+            items=[read_task(row) for row in rows[:limit]],
+            next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
     def list_all(
         self,
         scope: UUID,

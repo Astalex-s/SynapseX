@@ -321,6 +321,23 @@ def task_router(
         response.headers["Cache-Control"] = "no-store"
         return page
 
+    @router.get("/tasks/calendar", operation_id="list_calendar_tasks")
+    def calendar(
+        workspace_id: UUID,
+        start: date,
+        end: date,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> TaskPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        # The longest displayed month spans six full weeks including adjacent dates.
+        if not 1 <= (end - start).days <= 42:
+            raise ApiProblem(422, "invalid_calendar_range", "Укажите период от 1 до 42 дней")
+        response.headers["Cache-Control"] = "no-store"
+        return service().list_calendar(workspace_id, start, end, after, limit)
+
     @router.get("/tasks/options", operation_id="list_task_parent_options")
     def task_options(
         workspace_id: UUID,

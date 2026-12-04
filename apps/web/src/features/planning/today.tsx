@@ -1,12 +1,14 @@
 "use client";
 
 import type { components } from "@synapsex/api-client";
-import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { workspaceErrorMessage, json, write } from "../../shared/workspace-api";
 import styles from "../../shared/record-list.module.css";
 import { priorities, TaskEditor } from "./task-editor";
 import { PaneDivider } from "../../shared/pane-divider";
 import { IconAction } from "../../shared/icon-action";
+import { CalendarGrid } from "./calendar-grid";
+import { localDay, type CalendarSelection } from "./calendar-dates";
 
 type Task = components["schemas"]["Task"];
 type TaskPage = components["schemas"]["TaskPage"];
@@ -17,12 +19,6 @@ type TaskAction = TaskBatch["action"];
 type Sort = NonNullable<import("@synapsex/api-client").operations["list_tasks"]["parameters"]["query"]>["sort"];
 type Priority = Task["priority"];
 const groups = ["Просрочено", "На сегодня", "Без срока"] as const;
-
-function localDay() {
-  const parts = new Intl.DateTimeFormat("en", { year: "numeric", month: "2-digit", day: "2-digit" })
-    .formatToParts(new Date());
-  return ["year", "month", "day"].map((kind) => parts.find((part) => part.type === kind)?.value).join("-");
-}
 
 function groupTask(task: Task, day: string) {
   if (task.due_date && task.due_date < day) return groups[0];
@@ -85,10 +81,12 @@ function TaskDetails({ task, change, disabled, onSaved }: {
   </div>;
 }
 
-export function TaskList({ workspaceId, canEdit, openOnly = false, view, detailsWidth, onResize }: {
-  workspaceId: string; canEdit: boolean; openOnly?: boolean; view: "today" | "all" | "upcoming";
+export function TaskList({ workspaceId, canEdit, openOnly = false, view, calendar, detailsWidth, onResize }: {
+  workspaceId: string; canEdit: boolean; openOnly?: boolean;
   detailsWidth: number; onResize: (width: number, commit: boolean) => void;
-}) {
+} & ({ view: "calendar"; calendar: CalendarSelection } | {
+  view: "today" | "all" | "upcoming"; calendar?: never;
+})) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [after, setAfter] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -105,21 +103,37 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
   const [selection, setSelection] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
+  const detailTrigger = useRef<HTMLButtonElement | null>(null);
+  const taskList = useRef<HTMLDivElement | null>(null);
   const focusMobileDetails = useCallback((pane: HTMLElement | null) => {
     if (pane && matchMedia("(max-width: 1000px)").matches) pane.focus();
   }, []);
   const detail = tasks.find((task) => task.id === detailId);
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`;
-  const params = new URLSearchParams(view === "all" ? { sort: sort ?? "newest", archived: String(archived) } : { day });
+  const params = new URLSearchParams(calendar ? { start: calendar.start, end: calendar.end } :
+    view === "all" ? { sort: sort ?? "newest", archived: String(archived) } : { day });
   if (view === "today") params.set("include_completed", String(!openOnly));
   if (priority) params.set("priority", priority);
   if (tag) params.set("tag", tag);
   const listUrl = `${url}${view === "all" ? "" : `/${view}`}?${params}`;
 
   function closeDetails() {
-    if (detailId) document.getElementById(`task-trigger-${detailId}`)?.focus();
+    // Rescheduling may move the original trigger to another day or out of this period.
+    const focusTarget = detailTrigger.current?.isConnected ? detailTrigger.current : taskList.current;
+    focusTarget?.focus();
+    detailTrigger.current = null;
     setDetailError("");
     setDetailId(null);
+  }
+
+  function openDetails(task: Task, trigger: HTMLButtonElement) {
+    if (task.id === detailId && detailTrigger.current === trigger) {
+      closeDetails();
+      return;
+    }
+    detailTrigger.current = trigger;
+    setDetailError("");
+    setDetailId(task.id);
   }
 
   function reload() {
@@ -133,7 +147,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
   function applyUpdate(updated: Task) {
     if (view !== "today") {
       reload();
-      if (view === "upcoming") setMessage("Задача обновлена.");
+      if (view === "upcoming" || view === "calendar") setMessage("Задача обновлена.");
       return;
     }
     const belongsToToday = (!updated.due_date && !updated.start_date) ||
@@ -223,15 +237,9 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
           const checked = event.target.checked;
           setSelection((ids) => checked ? [...ids, task.id] : ids.filter((id) => id !== task.id));
         }} />}
-      <button type="button" id={`task-trigger-${task.id}`} className={styles.taskTitle} aria-expanded={task.id === detailId}
-        aria-controls={task.id === detailId ? "task-inspector" : undefined} onClick={() => {
-          if (detailId === task.id) {
-            closeDetails();
-          } else {
-            setDetailError("");
-            setDetailId(task.id);
-          }
-        }}>{task.title}</button>
+      <button type="button" className={styles.taskTitle} aria-expanded={task.id === detailId}
+        aria-controls={task.id === detailId ? "task-inspector" : undefined}
+        onClick={(event) => openDetails(task, event.currentTarget)}>{task.title}</button>
       <span className={styles.taskMeta}>{task.status === "completed" ? "Выполнена" : task.due_date}</span>
     </li>)}</ul>;
   }
@@ -250,7 +258,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
 
   return <div className={styles.taskLayout} data-details={Boolean(detail)}
     style={{ "--details-width": `${detailsWidth}px` } as CSSProperties}>
-    <div className={styles.taskList} role="region" aria-label="Список задач" tabIndex={0}>
+    <div ref={taskList} className={styles.taskList} role="region" aria-label="Список задач" tabIndex={0}>
     {view === "all" && <div className={styles.actions}>
       <button type="button" aria-pressed={archived} disabled={busy || loading} onClick={() => {
         setArchived(!archived);
@@ -270,7 +278,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
         <option value="newest">Сначала новые</option><option value="due">По сроку</option><option value="title">По названию</option>
       </select></label>
     </div>}
-    {view !== "upcoming" && <form className={styles.actions} onSubmit={(event) => {
+    {(view === "today" || view === "all") && <form className={styles.actions} onSubmit={(event) => {
       event.preventDefault();
       const filter = tagInput.trim().toLowerCase();
       if (filter === tag) return;
@@ -311,8 +319,12 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
     </div>}
     {!loading && !error && tasks.length === 0 && <p>{view === "today" ? "На сегодня пока нет задач." :
       view === "upcoming" ? "Нет задач с будущей датой начала или сроком." :
+      view === "calendar" ? "В этом периоде нет задач." :
       archived ? "В архиве пока нет задач." : "Задачи не найдены."}</p>}
     {view === "all" && renderRows(tasks)}
+    {calendar && <CalendarGrid calendar={calendar} tasks={tasks} detailId={detailId}
+      canMove={canEdit && !busy && !loading} onOpen={openDetails}
+      onMove={(task, day) => void change(task, { status: task.status, due_date: day })} />}
     {view === "upcoming" && Array.from(upcomingGroups, ([date, items]) => <section key={date}>
       <h2><time dateTime={date}>{upcomingHeading.format(new Date(date))}</time></h2>
       {renderRows(items)}
@@ -330,6 +342,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
       <PaneDivider className={styles.detailDivider} label="Ширина панели задачи" width={detailsWidth}
         minimum={270} maximum={500} direction={-1} onResize={onResize} />
       <aside id="task-inspector" tabIndex={-1} ref={focusMobileDetails} className={styles.inspector}
+        data-error={Boolean(detailError)}
         aria-label="Детали задачи" onKeyDown={(event) => {
         if (event.key === "Escape") closeDetails();
       }}>

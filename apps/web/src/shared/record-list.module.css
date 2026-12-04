@@ -45,6 +45,7 @@
   border-radius: 8px;
 }
 .inspectorTop { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: .8rem; }
+.inspector[data-error="true"] { grid-template-rows: auto auto minmax(0, 1fr); }
 .taskDetails { overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding-inline: 3px; }
 .taskDetails h3 { margin-block: 8px 12px; font-size: 1.1rem; }
 .taskDetails p { white-space: pre-wrap; }

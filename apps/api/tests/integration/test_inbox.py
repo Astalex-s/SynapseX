@@ -481,6 +481,32 @@ def test_postgresql_inbox_contract() -> None:
             assert stale_move.status_code == 409
             assert left.get(upcoming_url, params=page_params).json()["next_cursor"] is None
 
+            calendar_url = f"{task_root}/calendar"
+            bounds = {"start": str(anchor_day), "end": str(later)}
+            calendar_response = left.get(calendar_url, params={**bounds, "limit": 1})
+            assert calendar_response.headers["Cache-Control"] == "no-store"
+            ids = []
+            calendar_page = calendar_response.json()
+            while True:
+                ids.extend(item["id"] for item in calendar_page["items"])
+                if calendar_page["next_cursor"] is None:
+                    break
+                assert len(ids) < 5
+                calendar_page = left.get(
+                    calendar_url,
+                    params={**bounds, "limit": 1, "after": calendar_page["next_cursor"]},
+                ).json()
+            assert len(ids) == len(set(ids)) == 4
+            assert {str(soon_id), str(later_id)} <= set(ids)
+            assert str(foreign_id) not in ids
+            due_only = left.get(calendar_url, params={"start": str(later), "end": "2090-01-06"})
+            assert [item["id"] for item in due_only.json()["items"]] == [str(soon_id)]
+            assert right.get(calendar_url, params=bounds).status_code == 404
+            assert (
+                left.get(calendar_url, params={**bounds, "end": str(anchor_day)}).status_code == 422
+            )
+            assert left.get(calendar_url, params={**bounds, "end": "2090-03-01"}).status_code == 422
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships)

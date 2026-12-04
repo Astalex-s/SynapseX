@@ -6,6 +6,7 @@ import { BrandMark } from "../../brand-mark";
 import { createInboxItem, type InboxKind } from "../../../features/inbox/api";
 import { InboxList } from "../../../features/inbox/inbox-list";
 import { TaskList } from "../../../features/planning/today";
+import { Calendar } from "../../../features/planning/calendar";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import { PaneDivider } from "../../../shared/pane-divider";
 import styles from "./workspace.module.css";
@@ -292,6 +293,9 @@ export function WorkspaceShell({ id }: { id: string }) {
               detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
           ) : current === "upcoming" ? (
             <TaskList key="upcoming" view="upcoming" workspaceId={id} canEdit={workspace.canEdit}
+              detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
+          ) : current === "calendar" ? (
+            <Calendar workspaceId={id} canEdit={workspace.canEdit}
               detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
