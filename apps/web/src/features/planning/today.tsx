@@ -9,6 +9,7 @@ import { priorities, TaskEditor } from "./task-editor";
 type Task = components["schemas"]["Task"];
 type TaskPage = components["schemas"]["TaskPage"];
 type TaskChange = components["schemas"]["TaskChange"];
+type Priority = Task["priority"];
 const groups = ["Просрочено", "На сегодня", "Без срока"] as const;
 
 function localDay() {
@@ -18,8 +19,9 @@ function localDay() {
 }
 
 function groupTask(task: Task, day: string) {
-  if (!task.due_date) return groups[2];
-  return task.due_date < day ? groups[0] : groups[1];
+  if (task.due_date && task.due_date < day) return groups[0];
+  if (task.start_date || task.due_date) return groups[1];
+  return groups[2];
 }
 
 function TaskRow({ task, change, disabled, onSaved }: {
@@ -38,6 +40,9 @@ function TaskRow({ task, change, disabled, onSaved }: {
     <p>{task.title} {task.status === "completed" && <span>· Выполнена</span>}</p>
     <p>{priorities[task.priority]} приоритет{task.estimate_seconds != null && ` · ${task.estimate_seconds / 60} мин.`}</p>
     {task.due_date && <time dateTime={task.due_date}>{task.due_date}</time>}
+    {task.start_date && <p>Начало: <time dateTime={task.start_date}>{task.start_date}</time></p>}
+    {task.parent_title && <p>Родительская задача: {task.parent_title}</p>}
+    {task.tags.length > 0 && <p>Теги: {task.tags.join(", ")}</p>}
     {task.source_inbox_id && <details><summary>Источник</summary>
       {task.source_url && /^https?:\/\//i.test(task.source_url)
         ? <p><a href={task.source_url} target="_blank" rel="noreferrer">{task.source_url}</a></p>
@@ -71,8 +76,23 @@ export function Today({ workspaceId, canEdit, openOnly }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [day] = useState(localDay);
+  const [priority, setPriority] = useState<Priority | "">("");
+  const [tagInput, setTagInput] = useState("");
+  const [tag, setTag] = useState("");
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`;
-  const todayUrl = `${url}/today?day=${day}&include_completed=${!openOnly}`;
+  const params = new URLSearchParams({ day, include_completed: String(!openOnly) });
+  if (priority) params.set("priority", priority);
+  if (tag) params.set("tag", tag);
+  const todayUrl = `${url}/today?${params}`;
+
+  function applyUpdate(updated: Task) {
+    const belongsToToday = (!updated.due_date && !updated.start_date) ||
+      Boolean(updated.due_date && updated.due_date <= day) ||
+      Boolean(updated.start_date && updated.start_date <= day);
+    const visible = belongsToToday && (!openOnly || updated.status === "open") &&
+      (!priority || updated.priority === priority) && (!tag || updated.tags.includes(tag));
+    setTasks((list) => list.flatMap((item) => item.id === updated.id ? visible ? [updated] : [] : [item]));
+  }
 
   useEffect(() => {
     const request = new AbortController();
@@ -109,11 +129,7 @@ export function Today({ workspaceId, canEdit, openOnly }: {
     setError("");
     try {
       const updated = await write<Task>(`${url}/${task.id}`, values, "PATCH", { "If-Match": `"${task.version}"` });
-      setTasks((list) => list.flatMap((item) => {
-        if (item.id !== task.id) return [item];
-        if ((openOnly && updated.status === "completed") || (updated.due_date && updated.due_date > day)) return [];
-        return [updated];
-      }));
+      applyUpdate(updated);
     } catch (failure) {
       setError(workspaceErrorMessage(failure));
     } finally {
@@ -122,6 +138,27 @@ export function Today({ workspaceId, canEdit, openOnly }: {
   }
 
   return <>
+    <form className={styles.actions} onSubmit={(event) => {
+      event.preventDefault();
+      const filter = tagInput.trim().toLowerCase();
+      if (filter === tag) return;
+      setError("");
+      setLoading(true);
+      setTag(filter);
+    }}>
+      <label>Приоритет задач <select value={priority} disabled={busy || loading} onChange={(event) => {
+        const value = event.target.value;
+        if (value !== "" && value !== "low" && value !== "normal" && value !== "high") return;
+        setError("");
+        setLoading(true);
+        setPriority(value);
+      }}>
+        <option value="">Любой</option>
+        {Object.entries(priorities).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      </select></label>
+      <label>Фильтр по тегу <input value={tagInput} maxLength={32} onChange={(event) => setTagInput(event.target.value)} /></label>
+      <button disabled={busy || loading}>Применить тег</button>
+    </form>
     {loading && <p role="status">Загружаем задачи…</p>}
     {error && <>
       <p role="alert">{error}</p>
@@ -138,7 +175,7 @@ export function Today({ workspaceId, canEdit, openOnly }: {
         <h2>{group}</h2>
         <ul className={styles.items}>{items.map((task) => <TaskRow key={`${task.id}:${task.version}`}
           task={task} disabled={busy || loading} change={canEdit ? (values) => change(task, values) : null}
-          onSaved={(saved) => setTasks((list) => list.map((item) => item.id === saved.id ? saved : item))} />)}</ul>
+          onSaved={applyUpdate} />)}</ul>
       </section>;
     })}
     {after && <button type="button" disabled={busy || loading} onClick={more}>Показать ещё</button>}

@@ -79,6 +79,8 @@ tasks = Table(
     Column("estimate_seconds", Integer, nullable=True),
     Column("status", Text, nullable=False),
     Column("due_date", Date),
+    Column("start_date", Date),
+    Column("parent_id", Uuid),
     Column("version", BigInteger, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -88,6 +90,11 @@ tasks = Table(
         name="fk_task_source_inbox",
     ),
     UniqueConstraint("workspace_id", "source_inbox_id", name="uq_task_source_inbox"),
+    UniqueConstraint("workspace_id", "id", name="uq_tasks_workspace_id_id"),
+    ForeignKeyConstraint(
+        ["workspace_id", "parent_id"], ["tasks.workspace_id", "tasks.id"], name="fk_task_parent"
+    ),
+    CheckConstraint("parent_id <> id", name="task_not_own_parent"),
     CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="task_title_length"),
     CheckConstraint("status IN ('open', 'completed')", name="task_status"),
     CheckConstraint("priority IN ('low', 'normal', 'high')", name="task_priority"),
@@ -99,4 +106,19 @@ tasks = Table(
     CheckConstraint("version > 0 AND updated_at >= created_at", name="task_version_and_time"),
     Index("ix_tasks_workspace_id", "workspace_id", "id"),
     Index("ix_tasks_workspace_due", "workspace_id", "due_date", "id"),
+    Index("ix_tasks_workspace_start", "workspace_id", "start_date", "id"),
+    Index("ix_tasks_workspace_parent", "workspace_id", "parent_id"),
+)
+
+task_tags = Table(
+    "task_tags",
+    metadata,
+    Column("workspace_id", Uuid, primary_key=True),
+    Column("task_id", Uuid, primary_key=True),
+    Column("tag", Text, primary_key=True),
+    ForeignKeyConstraint(
+        ["workspace_id", "task_id"], ["tasks.workspace_id", "tasks.id"], name="fk_task_tag_task"
+    ),
+    CheckConstraint("char_length(tag) BETWEEN 1 AND 32", name="task_tag_length"),
+    Index("ix_task_tags_lookup", "workspace_id", "tag", "task_id"),
 )

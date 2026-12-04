@@ -3,16 +3,17 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import Engine, func, or_, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Connection, Engine, RowMapping, and_, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 
 from synapsex.api_contract import UtcDateTime
 
 from .inbox import InboxNotFound, VersionConflict
-from .schema import inbox_items, tasks
+from .schema import inbox_items, task_tags, tasks
 
 TaskStatus = Literal["open", "completed"]
 TaskPriority = Literal["low", "normal", "high"]
+TaskTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
 
 
 class TaskDetails(BaseModel):
@@ -21,6 +22,20 @@ class TaskDetails(BaseModel):
     description: str = Field(max_length=5000)
     priority: TaskPriority
     estimate_seconds: int | None = Field(ge=60, le=35_996_400, multiple_of=60)
+    start_date: date | None = None
+    parent_id: UUID | None = None
+    tags: list[TaskTag] = Field(default_factory=list, max_length=10)
+
+    @field_validator("tags")
+    @classmethod
+    def normalize_tags(cls, values: list[str]) -> list[str]:
+        normalized = [value.lower() for value in values]
+        if any(
+            len(value) > 32 or "," in value or any(ord(char) < 32 for char in value)
+            for value in normalized
+        ):
+            raise ValueError("Invalid task tag")
+        return sorted(set(normalized))
 
     @field_validator("title", "description")
     @classmethod
@@ -42,6 +57,10 @@ class Task(BaseModel):
     estimate_seconds: int | None
     status: TaskStatus
     due_date: date | None
+    start_date: date | None
+    parent_id: UUID | None
+    parent_title: str | None
+    tags: list[str]
     version: int
     created_at: UtcDateTime
     updated_at: UtcDateTime
@@ -54,6 +73,97 @@ class TaskPage(BaseModel):
 
 class TaskNotFound(Exception):
     pass
+
+
+class InvalidTaskParent(Exception):
+    pass
+
+
+class TaskHierarchyCycle(Exception):
+    pass
+
+
+class TaskOption(BaseModel):
+    id: UUID
+    title: str
+
+
+class TaskOptions(BaseModel):
+    items: list[TaskOption]
+    next_cursor: UUID | None
+
+
+parent_task = tasks.alias("parent_task")
+tag_list = (
+    select(func.array_agg(aggregate_order_by(task_tags.c.tag, task_tags.c.tag)))
+    .where(
+        task_tags.c.workspace_id == tasks.c.workspace_id,
+        task_tags.c.task_id == tasks.c.id,
+    )
+    .scalar_subquery()
+)
+task_rows = select(
+    tasks, parent_task.c.title.label("parent_title"), tag_list.label("tags")
+).outerjoin(
+    parent_task,
+    and_(parent_task.c.workspace_id == tasks.c.workspace_id, parent_task.c.id == tasks.c.parent_id),
+)
+
+
+def read_task(row: RowMapping) -> Task:
+    return Task.model_validate({**row, "tags": row["tags"] or []})
+
+
+def load_task(connection: Connection, scope: UUID, task_id: UUID) -> Task:
+    row = (
+        connection.execute(
+            task_rows.where(
+                tasks.c.workspace_id == scope,
+                tasks.c.id == task_id,
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        raise TaskNotFound
+    return read_task(row)
+
+
+def check_parent(connection: Connection, scope: UUID, task_id: UUID, parent: UUID | None) -> None:
+    # Serialize relationship changes per workspace, then read the current ancestry.
+    connection.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtextextended(
+                    f"synapsex:task-parent:{scope}",
+                    0,
+                )
+            )
+        )
+    )
+    if parent is None:
+        return
+    ancestors = (
+        select(tasks.c.id, tasks.c.parent_id)
+        .where(
+            tasks.c.workspace_id == scope,
+            tasks.c.id == parent,
+        )
+        .cte("ancestors", recursive=True)
+    )
+    ancestors = ancestors.union(
+        select(tasks.c.id, tasks.c.parent_id)
+        .join(ancestors, tasks.c.id == ancestors.c.parent_id)
+        .where(tasks.c.workspace_id == scope)
+    )
+    count, cycle = connection.execute(
+        select(func.count(), func.bool_or(ancestors.c.id == task_id)).select_from(ancestors)
+    ).one()
+    if count == 0:
+        raise InvalidTaskParent
+    if cycle:
+        raise TaskHierarchyCycle
 
 
 class TaskService:
@@ -103,23 +213,22 @@ class TaskService:
                     .mappings()
                     .one()
                 )
-            return Task.model_validate(dict(row))
+            return load_task(connection, scope, row["id"])
 
     def get(self, scope: UUID, task_id: UUID) -> Task:
         with self.engine.connect() as connection:
-            row = (
-                connection.execute(
-                    select(tasks).where(
-                        tasks.c.workspace_id == scope,
-                        tasks.c.id == task_id,
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-        if row is None:
-            raise TaskNotFound
-        return Task.model_validate(dict(row))
+            return load_task(connection, scope, task_id)
+
+    def options(self, scope: UUID, after: UUID | None, limit: int) -> TaskOptions:
+        query = select(tasks.c.id, tasks.c.title).where(tasks.c.workspace_id == scope)
+        if after is not None:
+            query = query.where(tasks.c.id > after)
+        with self.engine.connect() as connection:
+            rows = connection.execute(query.order_by(tasks.c.id).limit(limit + 1)).mappings().all()
+        return TaskOptions(
+            items=[TaskOption.model_validate(dict(row)) for row in rows[:limit]],
+            next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
 
     def list_today(
         self,
@@ -128,19 +237,37 @@ class TaskService:
         include_completed: bool,
         after: UUID | None,
         limit: int,
+        priority: TaskPriority | None = None,
+        tag: str | None = None,
     ) -> TaskPage:
-        query = select(tasks).where(
+        query = task_rows.where(
             tasks.c.workspace_id == scope,
-            or_(tasks.c.due_date <= day, tasks.c.due_date.is_(None)),
+            or_(
+                tasks.c.due_date <= day,
+                tasks.c.start_date <= day,
+                and_(tasks.c.due_date.is_(None), tasks.c.start_date.is_(None)),
+            ),
         )
         if not include_completed:
             query = query.where(tasks.c.status == "open")
+        if priority is not None:
+            query = query.where(tasks.c.priority == priority)
+        if tag is not None:
+            query = query.where(
+                select(task_tags.c.task_id)
+                .where(
+                    task_tags.c.workspace_id == scope,
+                    task_tags.c.task_id == tasks.c.id,
+                    task_tags.c.tag == tag.lower(),
+                )
+                .exists()
+            )
         if after is not None:
             query = query.where(tasks.c.id > after)
         with self.engine.connect() as connection:
             rows = connection.execute(query.order_by(tasks.c.id).limit(limit + 1)).mappings().all()
         return TaskPage(
-            items=[Task.model_validate(dict(row)) for row in rows[:limit]],
+            items=[read_task(row) for row in rows[:limit]],
             next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
         )
 
@@ -155,11 +282,21 @@ class TaskService:
         return self._apply(scope, task_id, version, {"status": status, "due_date": due_date})
 
     def edit_details(self, scope: UUID, task_id: UUID, version: int, details: TaskDetails) -> Task:
-        return self._apply(scope, task_id, version, details.model_dump())
+        changes: dict[str, object] = details.model_dump(exclude_unset=True, exclude={"tags"})
+        return self._apply(scope, task_id, version, changes, details)
 
-    def _apply(self, scope: UUID, task_id: UUID, version: int, changes: dict[str, object]) -> Task:
+    def _apply(
+        self,
+        scope: UUID,
+        task_id: UUID,
+        version: int,
+        changes: dict[str, object],
+        details: TaskDetails | None = None,
+    ) -> Task:
         conditions = (tasks.c.workspace_id == scope, tasks.c.id == task_id)
         with self.engine.begin() as connection:
+            if details is not None and "parent_id" in changes:
+                check_parent(connection, scope, task_id, details.parent_id)
             row = (
                 connection.execute(
                     update(tasks)
@@ -178,7 +315,22 @@ class TaskService:
                 .one_or_none()
             )
             if row is not None:
-                return Task.model_validate(dict(row))
+                if details is not None and "tags" in details.model_fields_set:
+                    connection.execute(
+                        delete(task_tags).where(
+                            task_tags.c.workspace_id == scope,
+                            task_tags.c.task_id == task_id,
+                        )
+                    )
+                    if details.tags:
+                        connection.execute(
+                            task_tags.insert(),
+                            [
+                                {"workspace_id": scope, "task_id": task_id, "tag": tag}
+                                for tag in details.tags
+                            ],
+                        )
+                return load_task(connection, scope, task_id)
             if (
                 connection.execute(select(tasks.c.id).where(*conditions)).scalar_one_or_none()
                 is None

@@ -1,12 +1,13 @@
 "use client";
 
 import type { components } from "@synapsex/api-client";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import styles from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 
 type Task = components["schemas"]["Task"];
 type TaskDetails = components["schemas"]["TaskDetails"];
+type TaskOptions = components["schemas"]["TaskOptions"];
 
 export const priorities = { low: "Низкий", normal: "Обычный", high: "Высокий" } as const;
 
@@ -18,10 +19,43 @@ export function TaskEditor({ task, onCancel, onSaved }: {
   const [description, setDescription] = useState(task.description);
   const [priority, setPriority] = useState(task.priority);
   const [minutes, setMinutes] = useState(task.estimate_seconds == null ? "" : String(task.estimate_seconds / 60));
+  const [startDate, setStartDate] = useState(task.start_date ?? "");
+  const [parent, setParent] = useState(task.parent_id ?? "");
+  const [tags, setTags] = useState(task.tags.join(", "));
+  const [options, setOptions] = useState<TaskOptions>({ items: [], next_cursor: null });
+  const [optionsError, setOptionsError] = useState("");
+  const [optionsBusy, setOptionsBusy] = useState(true);
   const [pending, setPending] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
-  const url = `/api/v1/workspaces/${task.workspace_id}/tasks/${task.id}`;
+  const root = `/api/v1/workspaces/${task.workspace_id}/tasks`;
+  const url = `${root}/${task.id}`;
+
+  useEffect(() => {
+    const request = new AbortController();
+    void json<TaskOptions>(`${root}/options`, { signal: request.signal })
+      .then(setOptions)
+      .catch((failure: unknown) => {
+        if (!request.signal.aborted) setOptionsError(workspaceErrorMessage(failure));
+      }).finally(() => {
+        if (!request.signal.aborted) setOptionsBusy(false);
+      });
+    return () => request.abort();
+  }, [root]);
+
+  async function moreOptions() {
+    setOptionsBusy(true);
+    setOptionsError("");
+    try {
+      const query = options.next_cursor ? `?after=${encodeURIComponent(options.next_cursor)}` : "";
+      const next = await json<TaskOptions>(`${root}/options${query}`);
+      setOptions({ items: [...options.items, ...next.items], next_cursor: next.next_cursor ?? null });
+    } catch (failure) {
+      setOptionsError(workspaceErrorMessage(failure));
+    } finally {
+      setOptionsBusy(false);
+    }
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -30,6 +64,9 @@ export function TaskEditor({ task, onCancel, onSaved }: {
     setError("");
     const body: TaskDetails = {
       title: title.trim(), description, priority, estimate_seconds: minutes ? Number(minutes) * 60 : null,
+      start_date: startDate || null,
+      parent_id: parent || null,
+      tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean),
     };
     try {
       const saved = await write<Task>(`${url}/details`, body, "PATCH", { "If-Match": `"${base.version}"` });
@@ -62,6 +99,8 @@ export function TaskEditor({ task, onCancel, onSaved }: {
       <p>{base.title}</p>
       {base.description && <p>{base.description}</p>}
       <p>Приоритет: {priorities[base.priority]}. Оценка: {base.estimate_seconds == null ? "—" : `${base.estimate_seconds / 60} мин.`}</p>
+      {base.start_date && <p>Дата начала: {base.start_date}</p>}
+      {base.tags.length > 0 && <p>Теги: {base.tags.join(", ")}</p>}
     </details>}
     <label>Заголовок <input required autoFocus value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={pending} /></label>
     <label>Описание <textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={5000} disabled={pending} /></label>
@@ -72,6 +111,17 @@ export function TaskEditor({ task, onCancel, onSaved }: {
       {(Object.entries(priorities)).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>
     <label>Оценка в минутах <input type="number" step={1} min={1} max={599940} value={minutes} onChange={(event) => setMinutes(event.target.value)} disabled={pending} /></label>
+    <label>Дата начала <input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} disabled={pending} /></label>
+    <label>Родительская задача <select value={parent} onChange={(event) => setParent(event.target.value)} disabled={pending || optionsBusy}>
+      <option value="">Без родительской задачи</option>
+      {parent && !options.items.some((item) => item.id === parent) && <option value={parent}>Текущая родительская задача</option>}
+      {options.items.filter((item) => item.id !== task.id).map((item) =>
+        <option key={item.id} value={item.id}>{item.title}</option>)}
+    </select></label>
+    {(options.next_cursor || optionsError) && <button type="button" disabled={optionsBusy || pending}
+      onClick={moreOptions}>{optionsError ? "Повторить загрузку задач" : "Загрузить ещё задачи"}</button>}
+    {optionsError && <p role="status">{optionsError}</p>}
+    <label>Теги через запятую <input value={tags} onChange={(event) => setTags(event.target.value)} maxLength={339} disabled={pending} /></label>
     {error && <p role="alert">{error}</p>}
     <div className={styles.actions}>
       <button disabled={pending || conflict || !title.trim()}>Сохранить задачу</button>

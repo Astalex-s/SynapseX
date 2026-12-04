@@ -161,6 +161,23 @@ export interface paths {
         patch: operations["update_inbox_item"];
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/tasks/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task Options */
+        get: operations["list_task_parent_options"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/tasks/today": {
         parameters: {
             query?: never;
@@ -407,6 +424,10 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Parent Id */
+            parent_id: string | null;
+            /** Parent Title */
+            parent_title: string | null;
             /**
              * Priority
              * @enum {string}
@@ -418,11 +439,15 @@ export interface components {
             source_text: string | null;
             /** Source Url */
             source_url: string | null;
+            /** Start Date */
+            start_date: string | null;
             /**
              * Status
              * @enum {string}
              */
             status: "open" | "completed";
+            /** Tags */
+            tags: string[];
             /** Title */
             title: string;
             /**
@@ -454,13 +479,36 @@ export interface components {
             description: string;
             /** Estimate Seconds */
             estimate_seconds: number | null;
+            /** Parent Id */
+            parent_id?: string | null;
             /**
              * Priority
              * @enum {string}
              */
             priority: "low" | "normal" | "high";
+            /** Start Date */
+            start_date?: string | null;
+            /** Tags */
+            tags?: string[];
             /** Title */
             title: string;
+        };
+        /** TaskOption */
+        TaskOption: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+        };
+        /** TaskOptions */
+        TaskOptions: {
+            /** Items */
+            items: components["schemas"]["TaskOption"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /** TaskPage */
         TaskPage: {
@@ -2294,6 +2342,143 @@ export interface operations {
             };
         };
     };
+    list_task_parent_options: {
+        parameters: {
+            query?: {
+                after?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: {
+                "__Host-synapsex_session"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOptions"];
+                };
+            };
+            /** @description Требуется вход */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** Code */
+                        code: string;
+                        /** Detail */
+                        detail: string;
+                        /** Request Id */
+                        request_id: string;
+                        /** Status */
+                        status: number;
+                        /** Title */
+                        title: string;
+                        /** Type */
+                        type: string;
+                    };
+                };
+            };
+            /** @description Доступ запрещён */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** Code */
+                        code: string;
+                        /** Detail */
+                        detail: string;
+                        /** Request Id */
+                        request_id: string;
+                        /** Status */
+                        status: number;
+                        /** Title */
+                        title: string;
+                        /** Type */
+                        type: string;
+                    };
+                };
+            };
+            /** @description Не найдено */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** Code */
+                        code: string;
+                        /** Detail */
+                        detail: string;
+                        /** Request Id */
+                        request_id: string;
+                        /** Status */
+                        status: number;
+                        /** Title */
+                        title: string;
+                        /** Type */
+                        type: string;
+                    };
+                };
+            };
+            /** @description Ошибка проверки данных */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** Code */
+                        code: string;
+                        /** Detail */
+                        detail: string;
+                        /** Request Id */
+                        request_id: string;
+                        /** Status */
+                        status: number;
+                        /** Title */
+                        title: string;
+                        /** Type */
+                        type: string;
+                    };
+                };
+            };
+            /** @description Сервис недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** Code */
+                        code: string;
+                        /** Detail */
+                        detail: string;
+                        /** Request Id */
+                        request_id: string;
+                        /** Status */
+                        status: number;
+                        /** Title */
+                        title: string;
+                        /** Type */
+                        type: string;
+                    };
+                };
+            };
+        };
+    };
     list_today_tasks: {
         parameters: {
             query: {
@@ -2301,6 +2486,8 @@ export interface operations {
                 include_completed?: boolean;
                 after?: string | null;
                 limit?: number;
+                priority?: ("low" | "normal" | "high") | null;
+                tag?: string | null;
             };
             header?: never;
             path: {

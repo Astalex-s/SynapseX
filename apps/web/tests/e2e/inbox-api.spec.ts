@@ -103,6 +103,9 @@ test("saves a quick entry, retains it after reload and lets a user resolve a sta
     await linkedTask.getByLabel("Описание").fill("Revised synthetic details");
     await linkedTask.getByLabel("Приоритет").selectOption("high");
     await linkedTask.getByLabel("Оценка в минутах").fill("45");
+    await linkedTask.getByLabel("Дата начала").fill("2000-01-01");
+    await linkedTask.getByLabel("Теги через запятую").fill("Work, design, work");
+    await linkedTask.getByLabel("Родительская задача").selectOption({ label: `${body} edited` });
     const today = await (await request.get(`/api/v1/workspaces/${workspace.id}/tasks/today?day=2100-01-01`)).json();
     const linkedRecord = today.items.find((item: { source_url: string }) => item.source_url === source);
     expect(await request.patch(`/api/v1/workspaces/${workspace.id}/tasks/${linkedRecord.id}/details`, {
@@ -116,6 +119,19 @@ test("saves a quick entry, retains it after reload and lets a user resolve a sta
     await linkedTask.getByRole("button", { name: "Сохранить задачу" }).click();
     const changedTask = page.getByRole("listitem").filter({ hasText: newTitle });
     await expect(changedTask.getByText("Высокий приоритет · 45 мин.")).toBeVisible();
+    await expect(changedTask.getByText(`Родительская задача: ${body} edited`)).toBeVisible();
+    await expect(changedTask.getByText("Теги: design, work")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "На сегодня" })).toBeVisible();
+    await page.getByLabel("Приоритет задач").selectOption("low");
+    await expect(changedTask).toHaveCount(0);
+    await page.getByLabel("Приоритет задач").selectOption("high");
+    await expect(changedTask).toBeVisible();
+    await page.getByLabel("Фильтр по тегу").fill("other");
+    await page.getByRole("button", { name: "Применить тег" }).click();
+    await expect(changedTask).toHaveCount(0);
+    await page.getByLabel("Фильтр по тегу").fill("WORK");
+    await page.getByRole("button", { name: "Применить тег" }).click();
+    await expect(changedTask).toBeVisible();
     await page.reload();
     await changedTask.getByText("Источник", { exact: true }).click();
     await expect(changedTask.getByRole("link", { name: source })).toHaveAttribute("href", source);

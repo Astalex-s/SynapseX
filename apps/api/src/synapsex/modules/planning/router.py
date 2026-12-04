@@ -28,10 +28,22 @@ from .inbox import (
     decode_cursor,
     validate_link,
 )
-from .tasks import Task, TaskDetails, TaskNotFound, TaskPage, TaskService, TaskStatus
+from .tasks import (
+    InvalidTaskParent,
+    Task,
+    TaskDetails,
+    TaskHierarchyCycle,
+    TaskNotFound,
+    TaskOptions,
+    TaskPage,
+    TaskPriority,
+    TaskService,
+    TaskStatus,
+)
 
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 PageCursor = Annotated[str | None, Query(max_length=180)]
+TagFilter = Annotated[str | None, Query(min_length=1, max_length=32)]
 IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 IfMatch = Annotated[str | None, Header(alias="If-Match", max_length=32)]
 VersionTag = re.compile(r'"([1-9][0-9]{0,18})"')
@@ -269,10 +281,26 @@ def task_router(
         include_completed: bool = False,
         after: UUID | None = None,
         limit: PageLimit = 25,
+        priority: TaskPriority | None = None,
+        tag: TagFilter = None,
     ) -> TaskPage:
         authorize_workspace(identity, workspace_id, cookie, origin)
         response.headers["Cache-Control"] = "no-store"
-        return service().list_today(workspace_id, day, include_completed, after, limit)
+        return service().list_today(
+            workspace_id, day, include_completed, after, limit, priority, tag
+        )
+
+    @router.get("/tasks/options", operation_id="list_task_parent_options")
+    def task_options(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> TaskOptions:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        response.headers["Cache-Control"] = "no-store"
+        return service().options(workspace_id, after, limit)
 
     @router.get(
         "/tasks/{task_id}", operation_id="get_task", responses={200: {"headers": VERSION_HEADERS}}
@@ -314,6 +342,12 @@ def task_router(
             raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
         except VersionConflict as error:
             raise ApiProblem(409, "version_conflict", "Задача уже изменилась") from error
+        except InvalidTaskParent as error:
+            raise ApiProblem(
+                422, "invalid_task_parent", "Родительская задача недоступна"
+            ) from error
+        except TaskHierarchyCycle as error:
+            raise ApiProblem(422, "task_hierarchy_cycle", "Связь создаёт цикл в задачах") from error
 
     @router.patch(
         "/tasks/{task_id}",

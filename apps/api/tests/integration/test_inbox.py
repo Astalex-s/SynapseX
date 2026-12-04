@@ -16,7 +16,7 @@ from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.planning.inbox import InboxService
 from synapsex.modules.planning.router import inbox_router, task_router
-from synapsex.modules.planning.schema import inbox_creations, inbox_items, tasks
+from synapsex.modules.planning.schema import inbox_creations, inbox_items, task_tags, tasks
 from synapsex.modules.planning.tasks import TaskService
 
 ORIGIN = "https://synapsex.test"
@@ -257,6 +257,90 @@ def test_postgresql_inbox_contract() -> None:
                 == 409
             )
 
+            foreign_source = right.post(
+                second_url, headers={**right_auth, "Idempotency-Key": str(uuid4())}, json=payload
+            )
+            foreign_task = right.post(
+                foreign_source.headers["Location"] + "/task", headers=right_auth
+            )
+            assert foreign_task.status_code == 200
+            version_two = {**auth, "If-Match": '"2"'}
+            bad_parent = left.patch(
+                f"{detail_url}/details",
+                headers=version_two,
+                json={
+                    **details,
+                    "parent_id": foreign_task.json()["id"],
+                },
+            )
+            assert (
+                bad_parent.status_code == 422 and bad_parent.json()["code"] == "invalid_task_parent"
+            )
+            organized = left.patch(
+                f"{detail_url}/details",
+                headers=version_two,
+                json={
+                    **details,
+                    "start_date": "2026-12-05",
+                    "tags": [" Work ", "work", "Design"],
+                },
+            )
+            assert organized.status_code == 200 and organized.json()["tags"] == ["design", "work"]
+            assert not left.get(f"{task_root}/today", params=today).json()["items"]
+            filtered = left.get(
+                f"{task_root}/today",
+                params={
+                    "day": "2026-12-05",
+                    "priority": "high",
+                    "tag": "WORK",
+                },
+            )
+            assert filtered.json()["items"] == [organized.json()]
+            assert not left.get(
+                f"{task_root}/today",
+                params={
+                    "day": "2026-12-05",
+                    "priority": "low",
+                    "tag": "WORK",
+                },
+            ).json()["items"]
+
+            def reparent(pair: tuple[str, str]) -> int:
+                child, parent = pair
+                return left.patch(
+                    f"{task_root}/{child}/details",
+                    headers={
+                        **auth,
+                        "If-Match": '"3"',
+                    },
+                    json={**details, "parent_id": parent},
+                ).status_code
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(
+                    pool.map(
+                        reparent,
+                        [
+                            (task["id"], linked_task_id),
+                            (linked_task_id, task["id"]),
+                        ],
+                    )
+                )
+            assert sorted(outcomes) == [200, 422]
+            assert (
+                len(
+                    [
+                        item
+                        for item in (left.get(task_url).json(), left.get(detail_url).json())
+                        if item["parent_id"] is not None
+                    ]
+                )
+                == 1
+            )
+            options = left.get(f"{task_root}/options", params={"limit": 1})
+            assert options.status_code == 200
+            assert len(options.json()["items"]) == 1 and options.json()["next_cursor"]
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships)
@@ -293,6 +377,7 @@ def test_postgresql_inbox_contract() -> None:
                 )
     finally:
         with owner.begin() as connection:
+            connection.execute(delete(task_tags).where(task_tags.c.workspace_id.in_(space_ids)))
             connection.execute(delete(tasks).where(tasks.c.workspace_id.in_(space_ids)))
             connection.execute(
                 delete(inbox_creations).where(inbox_creations.c.workspace_id.in_(space_ids))
