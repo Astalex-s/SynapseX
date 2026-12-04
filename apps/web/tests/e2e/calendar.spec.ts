@@ -11,6 +11,8 @@ test("shows day, week and month, and moves a task by mouse and by form", async (
   };
   await page.route("**/api/v1/workspaces/example", (route) => route.fulfill({ json: { name: "Планирование", role: "owner" } }));
   await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route("**/api/v1/workspaces/example/calendar/events?*", (route) =>
+    route.fulfill({ json: { items: [], next_cursor: null } }));
   await page.route("**/api/v1/workspaces/example/tasks/calendar?*", (route) => {
     const query = new URL(route.request().url()).searchParams;
     const start = query.get("start") ?? "";
@@ -57,7 +59,7 @@ test("shows day, week and month, and moves a task by mouse and by form", async (
   await expect(page.getByRole("region", { name: "Список задач" })).toBeFocused();
   await expect(grid.getByRole("button", { name: /Подготовить отчёт Начало и срок/ })).toBeVisible();
   await Promise.all([loadPeriod("2026-03-30", "2026-05-04"), page.getByRole("button", { name: "Следующий период" }).click()]);
-  await expect(page.getByText("В этом периоде нет задач.")).toBeVisible();
+  await expect(page.getByText("В этом периоде нет задач и событий.")).toBeVisible();
   await Promise.all([loadPeriod("2026-02-23", "2026-04-06"), page.getByRole("button", { name: "Сегодня", exact: true }).click()]);
   await expect(grid.getByRole("button", { name: /Подготовить отчёт Начало и срок/ })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);

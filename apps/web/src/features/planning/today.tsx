@@ -1,13 +1,13 @@
 "use client";
 
 import type { components } from "@synapsex/api-client";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { workspaceErrorMessage, json, write } from "../../shared/workspace-api";
 import styles from "../../shared/record-list.module.css";
 import { priorities, TaskEditor } from "./task-editor";
 import { PaneDivider } from "../../shared/pane-divider";
 import { IconAction } from "../../shared/icon-action";
-import { CalendarGrid } from "./calendar-grid";
+import { CalendarGrid, type CalendarEventGrid } from "./calendar-grid";
 import { localDay, type CalendarSelection } from "./calendar-dates";
 
 type Task = components["schemas"]["Task"];
@@ -81,11 +81,11 @@ function TaskDetails({ task, change, disabled, onSaved }: {
   </div>;
 }
 
-export function TaskList({ workspaceId, canEdit, openOnly = false, view, calendar, detailsWidth, onResize }: {
+export function TaskList({ workspaceId, canEdit, openOnly = false, view, calendar, calendarEvents, calendarFeedback, detailsWidth, onResize }: {
   workspaceId: string; canEdit: boolean; openOnly?: boolean;
   detailsWidth: number; onResize: (width: number, commit: boolean) => void;
-} & ({ view: "calendar"; calendar: CalendarSelection } | {
-  view: "today" | "all" | "upcoming"; calendar?: never;
+} & ({ view: "calendar"; calendar: CalendarSelection; calendarEvents: CalendarEventGrid; calendarFeedback: ReactNode } | {
+  view: "today" | "all" | "upcoming"; calendar?: never; calendarEvents?: never; calendarFeedback?: never;
 })) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [after, setAfter] = useState<string | null>(null);
@@ -317,12 +317,13 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, calenda
           <IconAction icon="archive" label="Архивировать выбранные" disabled={busy || loading} onClick={() => bulk("archive")} />
         </>}
     </div>}
-    {!loading && !error && tasks.length === 0 && <p>{view === "today" ? "На сегодня пока нет задач." :
+    {calendarFeedback}
+    {!loading && !error && tasks.length === 0 && (view !== "calendar" || calendarEvents?.empty) && <p>{view === "today" ? "На сегодня пока нет задач." :
       view === "upcoming" ? "Нет задач с будущей датой начала или сроком." :
-      view === "calendar" ? "В этом периоде нет задач." :
+      view === "calendar" ? "В этом периоде нет задач и событий." :
       archived ? "В архиве пока нет задач." : "Задачи не найдены."}</p>}
     {view === "all" && renderRows(tasks)}
-    {calendar && <CalendarGrid calendar={calendar} tasks={tasks} detailId={detailId}
+    {calendar && calendarEvents && <CalendarGrid calendar={calendar} tasks={tasks} detailId={detailId} events={calendarEvents}
       canMove={canEdit && !busy && !loading} onOpen={openDetails}
       onMove={(task, day) => void change(task, { status: task.status, due_date: day })} />}
     {view === "upcoming" && Array.from(upcomingGroups, ([date, items]) => <section key={date}>

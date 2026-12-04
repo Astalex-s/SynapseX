@@ -1,12 +1,12 @@
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 
-from synapsex.api_contract import ApiProblem, problem_responses
+from synapsex.api_contract import ApiProblem, UtcDateTime, problem_responses
 from synapsex.identity.router import (
     CsrfHeader,
     OriginHeader,
@@ -17,6 +17,14 @@ from synapsex.identity.router import (
 )
 from synapsex.identity.service import IdentityService
 
+from .calendar_events import (
+    CalendarEvent,
+    CalendarEventNotFound,
+    CalendarEventPage,
+    CalendarEventService,
+    EventInput,
+    InvalidEventCursor,
+)
 from .inbox import (
     IdempotencyConflict,
     InboxItem,
@@ -83,7 +91,7 @@ def read_version_tag(value: str | None) -> int:
     return int(match[1])
 
 
-def with_version[T: InboxItem | Task](response: Response, item: T) -> T:
+def with_version[T: InboxItem | Task | CalendarEvent](response: Response, item: T) -> T:
     response.headers["ETag"] = f'"{item.version}"'
     response.headers["Cache-Control"] = "no-store"
     return item
@@ -249,6 +257,92 @@ class TaskBatchResult(BaseModel):
 
 def archived_task_problem() -> ApiProblem:
     return ApiProblem(409, "task_archived", "Восстановите задачу перед редактированием")
+
+
+def calendar_event_router(
+    identity: IdentityService | None, events: CalendarEventService | None, origin: str
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/workspaces/{workspace_id}/calendar/events",
+        tags=["calendar"],
+        responses=problem_responses(401, 403, 404, 422, 503),
+    )
+
+    def service() -> CalendarEventService:
+        if events is None:
+            raise ApiProblem(503, "events_unavailable", "События недоступны")
+        return events
+
+    @router.get("", operation_id="list_calendar_events", responses=problem_responses(400))
+    def list_events(
+        workspace_id: UUID,
+        start: UtcDateTime,
+        end: UtcDateTime,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> CalendarEventPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        # A six-week local calendar can exceed 42 UTC days at an offset transition.
+        if not timedelta(0) < end - start <= timedelta(days=43):
+            raise ApiProblem(422, "invalid_calendar_range", "Укажите период до шести недель")
+        try:
+            page = service().list_period(workspace_id, start, end, after, limit)
+        except InvalidEventCursor as error:
+            raise ApiProblem(400, "invalid_event_cursor", "Обновите список событий") from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    @router.post(
+        "",
+        operation_id="create_calendar_event",
+        status_code=201,
+        responses={**problem_responses(409), 201: {"headers": VERSION_HEADERS}},
+    )
+    def create_event(
+        workspace_id: UUID,
+        payload: EventInput,
+        key: IdempotencyKey,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> CalendarEvent:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            event = service().create(workspace_id, key, payload)
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "idempotency_conflict", "Этот запрос уже создал другое событие"
+            ) from error
+        return with_version(response, event)
+
+    @router.patch(
+        "/{event_id}",
+        operation_id="update_calendar_event",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def update_event(
+        workspace_id: UUID,
+        event_id: UUID,
+        payload: EventInput,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> CalendarEvent:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            event = service().change(workspace_id, event_id, read_version_tag(if_match), payload)
+        except CalendarEventNotFound as error:
+            raise ApiProblem(404, "event_not_found", "Событие не найдено") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Событие уже изменилось") from error
+        return with_version(response, event)
+
+    return router
 
 
 def task_router(

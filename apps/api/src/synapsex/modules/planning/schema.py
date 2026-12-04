@@ -19,6 +19,25 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from synapsex.identity.schema import metadata
 
+calendar_events = Table(
+    "calendar_events",
+    metadata,
+    Column("workspace_id", Uuid, ForeignKey("workspaces.id"), primary_key=True),
+    Column("id", Uuid, primary_key=True),
+    Column("title", Text, nullable=False),
+    Column("starts_at", DateTime(timezone=True), nullable=False),
+    Column("ends_at", DateTime(timezone=True), nullable=False),
+    Column("creation_digest", LargeBinary, nullable=False),
+    Column("version", BigInteger, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="calendar_event_title_length"),
+    CheckConstraint("ends_at > starts_at", name="calendar_event_time_order"),
+    CheckConstraint("octet_length(creation_digest) = 32", name="calendar_event_digest_length"),
+    CheckConstraint("version > 0 AND updated_at >= created_at", name="calendar_event_version_time"),
+    Index("ix_calendar_events_workspace_start", "workspace_id", "starts_at", "id"),
+)
+
 inbox_items = Table(
     "inbox_items",
     metadata,

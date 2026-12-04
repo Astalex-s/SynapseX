@@ -6,6 +6,7 @@
   gap: 8px;
 }
 .toolbar, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.calendarContent { display: grid; grid-template-rows: minmax(0, 1fr); min-block-size: 0; min-inline-size: 0; }
 .toolbar { justify-content: space-between; padding-block-end: 8px; border-block-end: 1px solid var(--rule); }
 .period { margin: 0; line-height: 1.4; }
 .controls .mode { min-block-size: 34px; padding-inline: 9px; }
@@ -36,9 +37,16 @@
   overflow-wrap: anywhere;
 }
 .entry[data-due="true"] { border-inline-start: 2px solid var(--accent); }
+.entry[data-kind="event"] { background: var(--selected); border-style: dashed; }
 .entry[data-completed="true"] > span { text-decoration: line-through; }
 .entry > small { color: var(--muted); font-size: .72rem; }
 .entry[draggable="true"] { cursor: grab; }
+.dialogHeader { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.dialogHeader h2 { margin: 0; }
+.eventForm { display: grid; gap: 12px; }
+.eventForm label { display: grid; gap: 4px; min-inline-size: 0; }
+.eventForm input { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; }
+.saveEvent { justify-self: start; }
 @container (max-width: 640px) {
   .days { grid-template-columns: minmax(0, 1fr); }
   .days:not([data-view="day"]) .day[data-empty="true"] { display: none; }

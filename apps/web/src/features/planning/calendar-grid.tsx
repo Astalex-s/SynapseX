@@ -1,29 +1,51 @@
 import { useRef, useState } from "react";
 import type { components } from "@synapsex/api-client";
 import { formatCalendarDay, type CalendarSelection } from "./calendar-dates";
+import type { CalendarEvent } from "./calendar-events";
+import { eventTimeLabel, localDateTime, localMidnight } from "./event-time";
 import styles from "./calendar.module.css";
 
 type Task = components["schemas"]["Task"];
-const dueDateDrag = "application/synapsex-task-due-date";
+const calendarEntryDrag = "application/synapsex-calendar-entry";
+type CalendarEntry =
+  | { kind: "task"; task: Task; due: boolean; starts: boolean }
+  | { kind: "event"; event: CalendarEvent; starts: boolean };
 
-export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMove }: {
+export type CalendarEventGrid = {
+  entries: CalendarEvent[];
+  busy: boolean;
+  empty: boolean;
+  open: (event: CalendarEvent, trigger: HTMLButtonElement) => void;
+  move: (event: CalendarEvent, day: string) => void;
+};
+
+export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMove, events }: {
   calendar: CalendarSelection; tasks: Task[]; detailId: string | null; canMove: boolean;
   onOpen: (task: Task, trigger: HTMLButtonElement) => void;
   onMove: (task: Task, day: string) => void;
+  events: CalendarEventGrid;
 }) {
-  const draggedTask = useRef<Task | null>(null);
+  const dragged = useRef<CalendarEntry | null>(null);
   const [dropDay, setDropDay] = useState<string | null>(null);
   const { days, anchor, today, view } = calendar;
 
   return <div className={styles.calendarViewport}>
     <ol className={styles.days} data-view={view} aria-label="Дни календаря">
-      {days.map((day) => {
-        const entries = tasks.filter((task) => task.start_date === day || task.due_date === day);
+      {days.map((day, index) => {
+        const dayStart = localMidnight(day);
+        const dayEnd = localMidnight(days[index + 1] ?? calendar.end);
+        const entries: CalendarEntry[] = [
+          ...events.entries.filter((event) =>
+            dayStart !== dayEnd && Date.parse(event.starts_at) < Date.parse(dayEnd) && Date.parse(event.ends_at) > Date.parse(dayStart),
+          ).map((event) => ({ kind: "event" as const, event, starts: Date.parse(event.starts_at) >= Date.parse(dayStart) })),
+          ...tasks.filter((task) => task.start_date === day || task.due_date === day)
+            .map((task) => ({ kind: "task" as const, task, due: task.due_date === day, starts: task.start_date === day })),
+        ];
         return <li key={day} className={styles.day} data-empty={entries.length === 0}
           data-outside={view === "month" && day.slice(0, 7) !== anchor.slice(0, 7)}
           data-drop={dropDay === day}
           onDragOver={canMove ? (event) => {
-            if (!draggedTask.current || !event.dataTransfer.types.includes(dueDateDrag)) return;
+            if (!dragged.current || !event.dataTransfer.types.includes(calendarEntryDrag)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = "move";
             setDropDay(day);
@@ -32,38 +54,48 @@ export function CalendarGrid({ calendar, tasks, detailId, canMove, onOpen, onMov
             if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropDay(null);
           }}
           onDrop={canMove ? (event) => {
-            const task = draggedTask.current;
-            if (!task || event.dataTransfer.getData(dueDateDrag) !== task.id) return;
+            const entry = dragged.current;
+            if (!entry || event.dataTransfer.getData(calendarEntryDrag) !== (entry.kind === "task" ? entry.task.id : entry.event.id)) return;
             event.preventDefault();
-            draggedTask.current = null;
+            dragged.current = null;
             setDropDay(null);
-            if (task.due_date !== day) onMove(task, day);
+            if (entry.kind === "task" && entry.task.due_date !== day) onMove(entry.task, day);
+            if (entry.kind === "event" && !events.busy && !localDateTime(entry.event.starts_at).startsWith(day)) {
+              events.move(entry.event, day);
+            }
           } : undefined}>
           <h3 className={styles.dayHeading}><time dateTime={day} aria-current={day === today ? "date" : undefined}>
             {formatCalendarDay(day)}
           </time></h3>
           {entries.length > 0 && <ul className={styles.entries}>
-            {entries.map((task) => {
-              const isDue = task.due_date === day;
-              const isStart = task.start_date === day;
-              const draggable = canMove && isDue;
-              return <li key={task.id}>
+            {entries.map((entry) => {
+              const isTask = entry.kind === "task";
+              const item = isTask ? entry.task : entry.event;
+              const draggable = canMove && (isTask ? entry.due : entry.starts && !events.busy);
+              return <li key={`${entry.kind}:${item.id}`}>
                 <button type="button" className={styles.entry} draggable={draggable}
-                  data-completed={task.status === "completed"} data-due={isDue}
-                  aria-expanded={task.id === detailId} aria-controls={task.id === detailId ? "task-inspector" : undefined}
-                  onClick={(event) => onOpen(task, event.currentTarget)}
+                  data-completed={isTask && entry.task.status === "completed"} data-due={isTask && entry.due}
+                  data-kind={entry.kind} aria-haspopup={isTask ? undefined : "dialog"}
+                  aria-expanded={isTask ? item.id === detailId : undefined}
+                  aria-controls={isTask && item.id === detailId ? "task-inspector" : undefined}
+                  onClick={(event) => {
+                    if (entry.kind === "task") onOpen(entry.task, event.currentTarget);
+                    else events.open(entry.event, event.currentTarget);
+                  }}
                   onDragStart={draggable ? (event) => {
-                    // Keep the task scoped to this grid and put only its identifier in the drag payload.
-                    draggedTask.current = task;
-                    event.dataTransfer.setData(dueDateDrag, task.id);
+                    // Keep the entry scoped to this grid and put only its identifier in the drag payload.
+                    dragged.current = entry;
+                    event.dataTransfer.setData(calendarEntryDrag, item.id);
                     event.dataTransfer.effectAllowed = "move";
                   } : undefined}
                   onDragEnd={() => {
-                    draggedTask.current = null;
+                    dragged.current = null;
                     setDropDay(null);
                   }}>
-                  <span>{task.title}</span>
-                  <small>{isDue && isStart ? "Начало и срок" : isDue ? "Срок" : "Начало"}</small>
+                  <span>{item.title}</span>
+                  <small>{entry.kind === "task"
+                    ? entry.due && entry.starts ? "Начало и срок" : entry.due ? "Срок" : "Начало"
+                    : eventTimeLabel(entry.event.starts_at, entry.event.ends_at, dayStart, dayEnd)}</small>
                 </button>
               </li>;
             })}
