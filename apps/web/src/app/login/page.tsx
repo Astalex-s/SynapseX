@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
+import { BrandMark } from "../brand-mark";
+import styles from "./login.module.css";
 
 type Session = { email: string; csrf_token: string };
 type Workspace = { id: string; name: string; role: string };
@@ -27,6 +29,7 @@ export default function Login() {
   const [hasMore, setHasMore] = useState(false);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -94,6 +97,7 @@ export default function Login() {
         headers: { "X-CSRF-Token": session.csrf_token },
       });
       if (!response.ok && response.status !== 401) throw new Error("Не удалось завершить сеанс.");
+      setShowPassword(false);
       setSession(null);
       setWorkspaces([]);
       setSelected(null);
@@ -101,45 +105,67 @@ export default function Login() {
   }
 
   return (
-    <main>
-      <h1>{session ? "Рабочие пространства" : "Вход в SynapseX"}</h1>
-      {pending && <p role="status">Загрузка…</p>}
-      {error && <p role="alert">{error}</p>}
-      {session ? (
-        <section>
-          <p>{session.email}</p>
-          <button type="button" disabled={pending} onClick={logout}>Выйти</button>
-          {workspaces.length === 0 && !pending && !error && <p>Доступных пространств пока нет.</p>}
-          <ul>
-            {workspaces.map(({ id, name }) => (
-              <li key={id}>
-                <button type="button" disabled={pending} onClick={() => openWorkspace(id)}>
-                  {name}
-                </button>
-              </li>
-            ))}
-          </ul>
-          {hasMore && (
-            <button type="button" disabled={pending} onClick={() => withPending(async () => {
-              const next = await loadWorkspaces(workspaces.at(-1)?.id);
-              setWorkspaces([...workspaces, ...next]);
-              setHasMore(next.length === 100);
-            })}>Показать ещё</button>
-          )}
-          {selected && (
-            <section>
-              <h2>{selected.name}</h2>
-              <Link href={`/workspace/${selected.id}`}>Открыть рабочее пространство</Link>
-            </section>
-          )}
+    <main className={styles.page}>
+      <div className={styles.frame}>
+        <div className={styles.brandPanel} aria-hidden="true">
+          <div className={styles.mark}><BrandMark size={260} /></div>
+          <span className={styles.wordmark}>SynapseX</span>
+        </div>
+        <section className={styles.content} aria-labelledby="login-title">
+          <div className={styles.contentInner}>
+            <h1 id="login-title">{session ? "Рабочие пространства" : "Вход в SynapseX"}</h1>
+            {pending && <p className={styles.status} role="status">Загрузка…</p>}
+            {error && <p className={styles.error} role="alert">{error}</p>}
+            {session ? (
+              <section>
+                <div className={styles.account}>
+                  <p>{session.email}</p>
+                  <button type="button" className={styles.secondary} disabled={pending} onClick={logout}>Выйти</button>
+                </div>
+                {workspaces.length === 0 && !pending && !error && <p>Доступных пространств пока нет.</p>}
+                <ul className={styles.workspaces}>
+                  {workspaces.map(({ id, name }) => (
+                    <li key={id}>
+                      <button type="button" className={styles.workspaceButton} disabled={pending} onClick={() => openWorkspace(id)}>
+                        {name}
+                        <span aria-hidden="true">↗</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {hasMore && (
+                  <button type="button" className={styles.secondary} disabled={pending} onClick={() => withPending(async () => {
+                    const next = await loadWorkspaces(workspaces.at(-1)?.id);
+                    setWorkspaces([...workspaces, ...next]);
+                    setHasMore(next.length === 100);
+                  })}>Показать ещё</button>
+                )}
+                {selected && (
+                  <section className={styles.workspaceDetails}>
+                    <h2>{selected.name}</h2>
+                    <Link className={styles.primary} href={`/workspace/${selected.id}`}>Открыть рабочее пространство</Link>
+                  </section>
+                )}
+              </section>
+            ) : (
+              <form className={styles.form} aria-busy={pending} onSubmit={login}>
+                <label htmlFor="login-email">Почта</label>
+                <input id="login-email" required name="email" type="email" autoComplete="username" maxLength={254} />
+                <label htmlFor="login-password">Пароль</label>
+                <div className={styles.password}>
+                  <input id="login-password" required name="password" type={showPassword ? "text" : "password"}
+                    autoComplete="current-password" maxLength={1024} />
+                  <button type="button" className={styles.passwordToggle} aria-controls="login-password"
+                    onClick={() => setShowPassword((visible) => !visible)}>
+                    {showPassword ? "Скрыть" : "Показать"}
+                  </button>
+                </div>
+                <button className={styles.primary} type="submit" disabled={pending}>Войти</button>
+              </form>
+            )}
+          </div>
         </section>
-      ) : (
-        <form onSubmit={login}>
-          <p><label>Почта <input required name="email" type="email" autoComplete="username" maxLength={254} /></label></p>
-          <p><label>Пароль <input required name="password" type="password" autoComplete="current-password" maxLength={1024} /></label></p>
-          <button type="submit" disabled={pending}>Войти</button>
-        </form>
-      )}
+      </div>
     </main>
   );
 }
