@@ -6,6 +6,7 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/api-client/package.json packages/api-client/package.json
 RUN npm ci --workspace @synapsex/web --no-fund --no-audit
 COPY apps/web/next.config.ts apps/web/tsconfig.json apps/web/
+COPY packages/api-client/src packages/api-client/src
 COPY apps/web/src apps/web/src
 COPY apps/web/public apps/web/public
 RUN npm run build

@@ -4,7 +4,17 @@ const workspace = "/workspace/example";
 const workspaceApi = "**/api/v1/workspaces/example";
 
 test("navigates the workspace with keyboard and touch layouts and keeps display preferences", async ({ page }) => {
-  await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Рабочее пространство теста" } }));
+  await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Рабочее пространство теста", role: "owner" } }));
+  await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  let saved: { id: string; body: string } | undefined;
+  const keys: string[] = [];
+  await page.route("**/api/v1/workspaces/example/inbox", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { items: saved ? [saved] : [], next_cursor: null } });
+    keys.push(route.request().headers()["idempotency-key"]);
+    saved = { id: "synthetic", body: route.request().postDataJSON().body };
+    if (keys.length === 1) return route.abort("connectionreset");
+    return route.fulfill({ status: 201, json: saved });
+  });
   await page.goto(workspace);
   const title = page.getByRole("heading", { level: 1 });
   await expect(title).toHaveText("Сегодня");
@@ -33,9 +43,14 @@ test("navigates the workspace with keyboard and touch layouts and keeps display 
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "+ Добавить" }).click();
   await expect(page.getByRole("textbox", { name: "Текст" })).toHaveValue("Синтетический черновик");
-  await page.getByRole("button", { name: "Готово" }).click();
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Текст" })).toHaveValue("Синтетический черновик");
+  await page.getByRole("button", { name: "Сохранить" }).click();
   await expect(title).toHaveText("Входящие");
   await expect(page.getByRole("paragraph").filter({ hasText: "Синтетический черновик" })).toBeVisible();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(keys[0]).toBeTruthy();
 });
 
 test("shows access denial and keeps only the public fallback in the offline cache", async ({ page, context, request }) => {

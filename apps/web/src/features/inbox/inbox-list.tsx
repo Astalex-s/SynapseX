@@ -1,0 +1,112 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import { editInboxItem, getInboxItem, InboxError, inboxErrorMessage, listInbox, type InboxItem } from "./api";
+import styles from "./inbox-list.module.css";
+
+export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+  const [items, setItems] = useState<InboxItem[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [edit, setEdit] = useState<{ item: InboxItem; body: string; conflict: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  useEffect(() => {
+    const request = new AbortController();
+    void listInbox(workspaceId, request.signal).then(({ items, next_cursor }) => {
+      if (request.signal.aborted) return;
+      setItems(items);
+      setCursor(next_cursor ?? null);
+    }).catch((error: unknown) => {
+      if (!request.signal.aborted) setLoadError(inboxErrorMessage(error));
+    }).finally(() => {
+      if (!request.signal.aborted) setLoading(false);
+    });
+    return () => request.abort();
+  }, [workspaceId, reload]);
+
+  async function loadMore() {
+    if (!cursor || loading) return;
+    setLoading(true);
+    setLoadError("");
+    try {
+      const { items, next_cursor } = await listInbox(workspaceId, undefined, cursor);
+      setItems((previous) => [...previous, ...items]);
+      setCursor(next_cursor ?? null);
+    } catch (error) {
+      setLoadError(inboxErrorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!edit || edit.conflict || saving || !edit.body.trim()) return;
+    setSaving(true);
+    setEditError("");
+    try {
+      const item = await editInboxItem(edit.item, edit.body.trim());
+      setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
+      setEdit(null);
+    } catch (error) {
+      if (error instanceof InboxError && error.status === 409) setEdit({ ...edit, conflict: true });
+      setEditError(inboxErrorMessage(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function refreshVersion() {
+    if (!edit || saving) return;
+    setSaving(true);
+    try {
+      const current = await getInboxItem(workspaceId, edit.item.id);
+      setItems((previous) => previous.map((entry) => entry.id === current.id ? current : entry));
+      // Keep the user's text. They can compare it with the current saved record.
+      setEdit({ ...edit, item: current, conflict: false });
+      setEditError("");
+    } catch (error) {
+      setEditError(inboxErrorMessage(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <>
+    {loading && <p role="status">Загружаем входящие…</p>}
+    {loadError && <>
+      <p role="alert">{loadError}</p>
+      <button type="button" disabled={loading} onClick={() => {
+        setLoadError("");
+        setLoading(true);
+        setReload((count) => count + 1);
+      }}>Обновить список</button>
+    </>}
+    {!loading && !loadError && items.length === 0 && <p>Во входящих пока пусто.</p>}
+    <ul className={styles.items}>
+      {items.map((item) => <li key={item.id}>
+        <p>{item.body}</p>
+        {edit?.item.id === item.id ? (
+          <form onSubmit={save}>
+            <label>Текст записи <textarea autoFocus value={edit.body} maxLength={500} required disabled={saving}
+              onChange={(event) => setEdit({ ...edit, body: event.target.value })} /></label>
+            {editError && <p role="alert">{editError}</p>}
+            <div className={styles.actions}>
+              <button disabled={saving || edit.conflict || !edit.body.trim()}>Сохранить</button>
+              {edit.conflict && <button type="button" disabled={saving} onClick={refreshVersion}>Загрузить текущую версию</button>}
+              <button type="button" disabled={saving} onClick={() => setEdit(null)}>Отмена</button>
+            </div>
+          </form>
+        ) : canEdit && <button type="button" disabled={edit !== null} onClick={() => {
+          setEditError("");
+          setEdit({ item, body: item.body, conflict: false });
+        }}>Изменить</button>}
+      </li>)}
+    </ul>
+    {cursor && <button type="button" disabled={loading} onClick={loadMore}>Показать ещё</button>}
+  </>;
+}

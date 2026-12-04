@@ -5,6 +5,8 @@
 !packages/
 !packages/api-client/
 !packages/api-client/package.json
+!packages/api-client/src/
+!packages/api-client/src/schema.ts
 !apps/
 !apps/web/
 !apps/web/package.json

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { BrandMark } from "../../brand-mark";
+import { createInboxItem, inboxErrorMessage } from "../../../features/inbox/api";
+import { InboxList } from "../../../features/inbox/inbox-list";
 import styles from "./workspace.module.css";
 
 const labels = {
@@ -29,7 +31,7 @@ type Preferences = {
 };
 type WorkspaceState =
   | { kind: "loading" }
-  | { kind: "ready"; name: string }
+  | { kind: "ready"; name: string; canEdit: boolean }
   | { kind: "signed-out" | "denied" | "offline" | "error" };
 
 const sections = Object.keys(labels) as Section[];
@@ -81,8 +83,10 @@ export function WorkspaceShell({ id }: { id: string }) {
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
-  const [inboxDraft, setInboxDraft] = useState("");
-  const [notice, setNotice] = useState("");
+  const [inboxRevision, setInboxRevision] = useState(0);
+  const [createError, setCreateError] = useState("");
+  const [creating, setCreating] = useState(false);
+  const submission = useRef<{ workspace: string; body: string; key: string } | null>(null);
   const [temporaryPreferences, setTemporaryPreferences] = useState<Preferences | null>(null);
   const commands = useRef<HTMLDialogElement>(null);
   const quickCreate = useRef<HTMLDialogElement>(null);
@@ -104,8 +108,10 @@ export function WorkspaceShell({ id }: { id: string }) {
       if (response.status === 401) return setWorkspace({ kind: "signed-out" });
       if (response.status === 404) return setWorkspace({ kind: "denied" });
       if (!response.ok) return setWorkspace({ kind: "error" });
-      const { name }: { name: string } = await response.json();
-      if (!request.signal.aborted) setWorkspace({ kind: "ready", name });
+      const { name, role }: import("@synapsex/api-client").components["schemas"]["Workspace"] =
+        await response.json();
+      const canEdit = role === "owner" || role === "admin" || role === "member";
+      if (!request.signal.aborted) setWorkspace({ kind: "ready", name, canEdit });
     }).catch(() => {
       if (!request.signal.aborted) setWorkspace({ kind: navigator.onLine ? "error" : "offline" });
     });
@@ -140,13 +146,30 @@ export function WorkspaceShell({ id }: { id: string }) {
     updatePreferences({ [key]: items.includes(section) ? items.filter((item) => item !== section) : [...items, section] });
   }
 
-  function saveDraft(event: FormEvent<HTMLFormElement>) {
+  async function saveDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft.trim()) return;
-    setInboxDraft(draft.trim());
-    setNotice("Черновик готов в этой вкладке.");
-    quickCreate.current?.close();
-    window.location.hash = "inbox";
+    const body = draft.trim();
+    if (!body || creating) return;
+    // A retry after an interrupted response must keep the original creation key.
+    const old = submission.current;
+    const attempt = old?.workspace === id && old.body === body
+      ? old
+      : { workspace: id, body, key: crypto.randomUUID() };
+    submission.current = attempt;
+    setCreating(true);
+    setCreateError("");
+    try {
+      await createInboxItem(id, body, attempt.key);
+      submission.current = null;
+      setDraft("");
+      setInboxRevision((revision) => revision + 1);
+      quickCreate.current?.close();
+      window.location.hash = "inbox";
+    } catch (error) {
+      setCreateError(inboxErrorMessage(error));
+    } finally {
+      setCreating(false);
+    }
   }
 
   if (workspace.kind !== "ready") {
@@ -210,7 +233,7 @@ export function WorkspaceShell({ id }: { id: string }) {
             <button type="button" ref={search} onClick={() => { setQuery(""); commands.current?.showModal(); }}>
               Поиск <kbd>Ctrl K</kbd>
             </button>
-            <button type="button" className={styles.primary} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>
+            {workspace.canEdit && <button type="button" className={styles.primary} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>}
           </div>
         </header>
         <section className={styles.content} id="workspace-content" tabIndex={-1}>
@@ -239,11 +262,10 @@ export function WorkspaceShell({ id }: { id: string }) {
               <p>{preferences.openOnly ? "Открытых задач пока нет." : "На сегодня пока нет задач."}</p>
             </div>
           ) : current === "inbox" ? (
-            inboxDraft ? <div className={styles.sheet}><h2>Черновик</h2><p>{inboxDraft}</p></div> : <p>Во входящих пока пусто.</p>
+            <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
           ) : (
             <p className={styles.muted}>Раздел пока недоступен.</p>
           )}
-          {notice && <p role="status">{notice}</p>}
         </section>
       </main>
       <nav className={`${styles.navigation} ${styles.mobile}`} aria-label="Разделы на телефоне">
@@ -264,14 +286,16 @@ export function WorkspaceShell({ id }: { id: string }) {
         </nav>
         <form method="dialog"><button>Закрыть</button></form>
       </dialog>
-      <dialog ref={quickCreate} aria-labelledby="workspace-quick-create">
-        <h2 id="workspace-quick-create">Черновик во входящие</h2>
-        <p className={styles.muted}>Черновик доступен до закрытия или обновления вкладки.</p>
+      <dialog ref={quickCreate} aria-labelledby="workspace-quick-create" onCancel={(event) => {
+        if (creating) event.preventDefault();
+      }}>
+        <h2 id="workspace-quick-create">Добавить во входящие</h2>
         <form onSubmit={saveDraft}>
-          <label>Текст <textarea required autoFocus value={draft} maxLength={500} onChange={(event) => setDraft(event.target.value)} /></label>
+          <label>Текст <textarea required autoFocus value={draft} maxLength={500} disabled={creating} onChange={(event) => setDraft(event.target.value)} /></label>
+          {createError && <p role="alert">{createError}</p>}
           <div className={styles.actions}>
-            <button className={styles.primary}>Готово</button>
-            <button type="button" onClick={() => quickCreate.current?.close()}>Отмена</button>
+            <button className={styles.primary} disabled={creating || !draft.trim()}>{creating ? "Сохраняем…" : "Сохранить"}</button>
+            <button type="button" disabled={creating} onClick={() => quickCreate.current?.close()}>Отмена</button>
           </div>
         </form>
       </dialog>

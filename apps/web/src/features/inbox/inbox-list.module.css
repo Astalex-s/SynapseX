@@ -1,0 +1,5 @@
+.items { list-style: none; padding: 0; margin: 0 0 16px; }
+.items li { border-block-start: 1px solid var(--rule); padding-block: 12px; }
+.items p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.items textarea { display: block; box-sizing: border-box; width: 100%; min-height: 88px; padding: 8px; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 8px; }

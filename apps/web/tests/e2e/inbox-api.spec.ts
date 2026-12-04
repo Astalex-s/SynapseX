@@ -34,3 +34,46 @@ test("retries inbox creation and rejects a stale edit from the browser origin", 
     expect((await request.delete("/api/v1/session", { headers })).status()).toBe(204);
   }
 });
+
+test("saves a quick entry, retains it after reload and lets a user resolve a stale edit", async ({ page, context, baseURL }) => {
+  const email = process.env.SYNAPSEX_E2E_IDENTITY_EMAIL;
+  const password = process.env.SYNAPSEX_E2E_IDENTITY_PASSWORD;
+  if (!baseURL || !email || !password) {
+    test.skip(true, "Requires a synthetic account on a migrated database.");
+    return;
+  }
+  const origin = new URL(baseURL).origin;
+  const request = context.request;
+  const login = await request.post("/api/v1/session", { data: { email, password }, headers: { Origin: origin } });
+  expect(login.status()).toBe(204);
+  const session = await (await request.get("/api/v1/session")).json();
+  const headers = { Origin: origin, "X-CSRF-Token": session.csrf_token };
+  try {
+    const [workspace] = await (await request.get("/api/v1/workspaces")).json();
+    const body = `Synthetic quick entry ${crypto.randomUUID()}`;
+    await page.goto(`/workspace/${workspace.id}`);
+    await page.getByRole("button", { name: "+ Добавить" }).click();
+    await page.getByRole("textbox", { name: "Текст", exact: true }).fill(body);
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await expect(page.getByRole("heading", { name: "Входящие" })).toBeVisible();
+    const row = page.getByRole("listitem").filter({ hasText: body });
+    await expect(row).toBeVisible();
+    await page.reload();
+    await row.getByRole("button", { name: "Изменить" }).click();
+    await row.getByRole("textbox").fill(`${body} edited`);
+    const url = `/api/v1/workspaces/${workspace.id}/inbox`;
+    const records = (await (await request.get(url)).json()).items;
+    const record = records.find((item: { body: string }) => item.body === body);
+    expect(await request.patch(`${url}/${record.id}`, {
+      headers: { ...headers, "If-Match": '"1"' }, data: { body: `${body} from another tab` },
+    })).toBeOK();
+    await row.getByRole("button", { name: "Сохранить" }).click();
+    await expect(row.getByRole("alert")).toBeVisible();
+    await row.getByRole("button", { name: "Загрузить текущую версию" }).click();
+    await expect(row.getByRole("textbox")).toHaveValue(`${body} edited`);
+    await row.getByRole("button", { name: "Сохранить" }).click();
+    await expect(page.getByText(`${body} edited`, { exact: true })).toBeVisible();
+  } finally {
+    expect((await request.delete("/api/v1/session", { headers })).status()).toBe(204);
+  }
+});
