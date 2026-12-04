@@ -1,0 +1,51 @@
+services:
+  api:
+    environment:
+      SYNAPSEX_PUBLIC_ORIGIN: ${SYNAPSEX_PUBLIC_ORIGIN:?Set the browser origin}
+      SYNAPSEX_DB_HOST: db
+      SYNAPSEX_DB_NAME: synapsex
+      SYNAPSEX_DB_USER: synapsex_runtime
+      SYNAPSEX_DB_PASSWORD_FILE: /run/secrets/db_runtime_password
+    secrets: [db_runtime_password]
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_DB: synapsex
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+    secrets: [db_admin_password, db_migrator_password, db_runtime_password]
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./postgres-roles.sh:/docker-entrypoint-initdb.d/postgres-roles.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "synapsex"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  migrate:
+    profiles: [tools]
+    build:
+      context: ../../apps/api
+    environment:
+      SYNAPSEX_MIGRATION_DB_HOST: db
+      SYNAPSEX_MIGRATION_DB_NAME: synapsex
+      SYNAPSEX_MIGRATION_DB_USER: synapsex_migrator
+      SYNAPSEX_MIGRATION_DB_PASSWORD_FILE: /run/secrets/db_migrator_password
+    secrets: [db_migrator_password]
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/app/.venv/bin/python"]
+    command: ["-m", "alembic", "upgrade", "head"]
+
+secrets:
+  db_admin_password:
+    file: ${SYNAPSEX_DB_SECRETS_DIR:?Set the PostgreSQL secrets directory}/admin
+  db_migrator_password:
+    file: ${SYNAPSEX_DB_SECRETS_DIR:?Set the PostgreSQL secrets directory}/migrator
+  db_runtime_password:
+    file: ${SYNAPSEX_DB_SECRETS_DIR:?Set the PostgreSQL secrets directory}/runtime
+volumes:
+  db_data:

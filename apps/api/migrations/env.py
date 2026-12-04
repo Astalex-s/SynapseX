@@ -1,0 +1,20 @@
+from alembic import context
+from sqlalchemy import create_engine, pool
+
+from synapsex.identity.database import database_url
+from synapsex.identity.schema import metadata
+
+migration_url = database_url("SYNAPSEX_MIGRATION_")
+if migration_url is None:
+    raise RuntimeError("Configure the migration database credentials")
+
+if context.is_offline_mode():
+    context.configure(url=migration_url, target_metadata=metadata, literal_binds=True)
+    with context.begin_transaction():
+        context.run_migrations()
+else:
+    engine = create_engine(migration_url, poolclass=pool.NullPool, hide_parameters=True)
+    with engine.connect() as connection:
+        context.configure(connection=connection, target_metadata=metadata)
+        with context.begin_transaction():
+            context.run_migrations()
