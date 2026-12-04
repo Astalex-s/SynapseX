@@ -116,7 +116,7 @@
   overscroll-behavior: contain;
   padding: 17px clamp(15px, 3vw, 36px) 14px;
 }
-.content[data-section="today"], .content[data-section="tasks"] {
+.content[data-section="today"], .content[data-section="tasks"], .content[data-section="upcoming"] {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;

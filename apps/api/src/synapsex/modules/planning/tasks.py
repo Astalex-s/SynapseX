@@ -8,6 +8,7 @@ from sqlalchemy import (
     Engine,
     RowMapping,
     and_,
+    case,
     delete,
     func,
     literal,
@@ -309,6 +310,43 @@ class TaskService:
             query = query.where(tasks.c.id > after)
         with self.engine.connect() as connection:
             rows = connection.execute(query.order_by(tasks.c.id).limit(limit + 1)).mappings().all()
+        return TaskPage(
+            items=[read_task(row) for row in rows[:limit]],
+            next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
+    def list_upcoming(self, scope: UUID, day: date, after: UUID | None, limit: int) -> TaskPage:
+        future_due = tasks.c.due_date > day
+        future_start = tasks.c.start_date > day
+        # PostgreSQL LEAST ignores NULL. Drop past dates before choosing the first
+        # future milestone, so one task appears once even when both dates are set.
+        planned_day = func.least(
+            case((future_due, tasks.c.due_date)),
+            case((future_start, tasks.c.start_date)),
+        )
+        conditions = (
+            tasks.c.workspace_id == scope,
+            tasks.c.archived_at.is_(None),
+            tasks.c.status == "open",
+            or_(future_due, future_start),
+        )
+        query = task_rows.where(*conditions)
+        with self.engine.connect() as connection:
+            if after is not None:
+                # Resolve the position inside the same workspace and date filter.
+                anchor = connection.execute(
+                    select(planned_day).where(*conditions, tasks.c.id == after)
+                ).scalar_one_or_none()
+                if anchor is None:
+                    raise InvalidTaskCursor
+                query = query.where(
+                    tuple_(planned_day, tasks.c.id) > tuple_(literal(anchor), literal(after))
+                )
+            rows = (
+                connection.execute(query.order_by(planned_day, tasks.c.id).limit(limit + 1))
+                .mappings()
+                .all()
+            )
         return TaskPage(
             items=[read_task(row) for row in rows[:limit]],
             next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,

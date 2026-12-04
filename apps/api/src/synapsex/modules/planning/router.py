@@ -302,6 +302,25 @@ def task_router(
             workspace_id, day, include_completed, after, limit, priority, tag
         )
 
+    @router.get(
+        "/tasks/upcoming", operation_id="list_upcoming_tasks", responses=problem_responses(400)
+    )
+    def upcoming(
+        workspace_id: UUID,
+        day: date,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> TaskPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().list_upcoming(workspace_id, day, after, limit)
+        except InvalidTaskCursor as error:
+            raise ApiProblem(400, "invalid_task_cursor", "Обновите список задач") from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
     @router.get("/tasks/options", operation_id="list_task_parent_options")
     def task_options(
         workspace_id: UUID,

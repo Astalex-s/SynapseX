@@ -30,6 +30,16 @@ function groupTask(task: Task, day: string) {
   return groups[2];
 }
 
+function upcomingDate(task: Task, day: string) {
+  const start = task.start_date && task.start_date > day ? task.start_date : null;
+  const due = task.due_date && task.due_date > day ? task.due_date : null;
+  return start && due ? (start < due ? start : due) : start ?? due;
+}
+
+const upcomingHeading = new Intl.DateTimeFormat("ru", {
+  dateStyle: "long", timeZone: "UTC",
+});
+
 function TaskDetails({ task, change, disabled, onSaved }: {
   task: Task; change: ((changes: TaskChange) => void) | null; disabled: boolean; onSaved: (task: Task) => void;
 }) {
@@ -76,7 +86,7 @@ function TaskDetails({ task, change, disabled, onSaved }: {
 }
 
 export function TaskList({ workspaceId, canEdit, openOnly = false, view, detailsWidth, onResize }: {
-  workspaceId: string; canEdit: boolean; openOnly?: boolean; view: "today" | "all";
+  workspaceId: string; canEdit: boolean; openOnly?: boolean; view: "today" | "all" | "upcoming";
   detailsWidth: number; onResize: (width: number, commit: boolean) => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -85,6 +95,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [detailError, setDetailError] = useState("");
   const [day] = useState(localDay);
   const [priority, setPriority] = useState<Priority | "">("");
   const [tagInput, setTagInput] = useState("");
@@ -99,28 +110,30 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
   }, []);
   const detail = tasks.find((task) => task.id === detailId);
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`;
-  const params = new URLSearchParams(view === "today"
-    ? { day, include_completed: String(!openOnly) }
-    : { sort: sort ?? "newest", archived: String(archived) });
+  const params = new URLSearchParams(view === "all" ? { sort: sort ?? "newest", archived: String(archived) } : { day });
+  if (view === "today") params.set("include_completed", String(!openOnly));
   if (priority) params.set("priority", priority);
   if (tag) params.set("tag", tag);
-  const listUrl = `${url}${view === "today" ? "/today" : ""}?${params}`;
+  const listUrl = `${url}${view === "all" ? "" : `/${view}`}?${params}`;
 
   function closeDetails() {
     if (detailId) document.getElementById(`task-trigger-${detailId}`)?.focus();
+    setDetailError("");
     setDetailId(null);
   }
 
   function reload() {
     setError("");
+    setDetailError("");
     setLoading(true);
     setSelection([]);
     setRefresh((value) => value + 1);
   }
 
   function applyUpdate(updated: Task) {
-    if (view === "all") {
+    if (view !== "today") {
       reload();
+      if (view === "upcoming") setMessage("Задача обновлена.");
       return;
     }
     const belongsToToday = (!updated.due_date && !updated.start_date) ||
@@ -164,11 +177,14 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
     if (busy) return;
     setBusy(true);
     setError("");
+    setDetailError("");
+    setMessage("");
     try {
       const updated = await write<Task>(`${url}/${task.id}`, values, "PATCH", { "If-Match": `"${task.version}"` });
       applyUpdate(updated);
     } catch (failure) {
-      setError(workspaceErrorMessage(failure));
+      const reportError = task.id === detailId ? setDetailError : setError;
+      reportError(workspaceErrorMessage(failure));
     } finally {
       setBusy(false);
     }
@@ -212,11 +228,24 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
           if (detailId === task.id) {
             closeDetails();
           } else {
+            setDetailError("");
             setDetailId(task.id);
           }
         }}>{task.title}</button>
       <span className={styles.taskMeta}>{task.status === "completed" ? "Выполнена" : task.due_date}</span>
     </li>)}</ul>;
+  }
+
+  const upcomingGroups = new Map<string, Task[]>();
+  if (view === "upcoming") {
+    // The API orders pages by this date, so extending the list also extends its groups.
+    for (const task of tasks) {
+      const date = upcomingDate(task, day);
+      if (!date) continue;
+      const group = upcomingGroups.get(date);
+      if (group) group.push(task);
+      else upcomingGroups.set(date, [task]);
+    }
   }
 
   return <div className={styles.taskLayout} data-details={Boolean(detail)}
@@ -241,7 +270,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
         <option value="newest">Сначала новые</option><option value="due">По сроку</option><option value="title">По названию</option>
       </select></label>
     </div>}
-    <form className={styles.actions} onSubmit={(event) => {
+    {view !== "upcoming" && <form className={styles.actions} onSubmit={(event) => {
       event.preventDefault();
       const filter = tagInput.trim().toLowerCase();
       if (filter === tag) return;
@@ -263,7 +292,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
       </select></label>
       <label>Фильтр по тегу <input value={tagInput} maxLength={32} onChange={(event) => setTagInput(event.target.value)} /></label>
       <button disabled={busy || loading}>Применить тег</button>
-    </form>
+    </form>}
     {loading && <p role="status">Загружаем задачи…</p>}
     {error && <>
       <p role="alert">{error}</p>
@@ -281,8 +310,14 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
         </>}
     </div>}
     {!loading && !error && tasks.length === 0 && <p>{view === "today" ? "На сегодня пока нет задач." :
+      view === "upcoming" ? "Нет задач с будущей датой начала или сроком." :
       archived ? "В архиве пока нет задач." : "Задачи не найдены."}</p>}
-    {view === "all" ? renderRows(tasks) : groups.map((group) => {
+    {view === "all" && renderRows(tasks)}
+    {view === "upcoming" && Array.from(upcomingGroups, ([date, items]) => <section key={date}>
+      <h2><time dateTime={date}>{upcomingHeading.format(new Date(date))}</time></h2>
+      {renderRows(items)}
+    </section>)}
+    {view === "today" && groups.map((group) => {
       const items = tasks.filter((task) => groupTask(task, day) === group);
       return items.length > 0 && <section key={group}>
         <h2>{group}</h2>
@@ -302,6 +337,10 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
           <span>Задача</span>
           <IconAction icon="close" label="Закрыть детали задачи" onClick={closeDetails} />
         </div>
+        {detailError && <div>
+          <p role="alert">{detailError}</p>
+          <button type="button" disabled={busy || loading} onClick={reload}>Обновить список</button>
+        </div>}
         <TaskDetails key={`${detail.id}:${detail.version}`} task={detail} disabled={busy || loading}
           change={canEdit && !archived && selection.length === 0 ? (values) => change(detail, values) : null}
           onSaved={applyUpdate} />

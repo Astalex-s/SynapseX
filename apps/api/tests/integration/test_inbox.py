@@ -1,6 +1,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -420,6 +420,66 @@ def test_postgresql_inbox_contract() -> None:
                     "items": [{"id": item["id"], "version": item["version"]} for item in restored],
                 },
             ).json() == {"changed": 1}
+
+            upcoming_url = f"{task_root}/upcoming"
+            anchor_day = date(2090, 1, 1)
+            tomorrow, later = date(2090, 1, 2), date(2090, 1, 5)
+            now = datetime.now(UTC)
+            soon_id, later_id, foreign_id = uuid4(), uuid4(), uuid4()
+            with owner.begin() as connection:
+                for task_id, scope, start, due, status, archived in [
+                    (soon_id, first_space, tomorrow, later, "open", None),
+                    (later_id, first_space, anchor_day, later, "open", None),
+                    (foreign_id, second_space, None, tomorrow, "open", None),
+                    (uuid4(), first_space, tomorrow, None, "completed", None),
+                    (uuid4(), first_space, tomorrow, None, "open", now),
+                    (uuid4(), first_space, None, anchor_day, "open", None),
+                ]:
+                    connection.execute(
+                        insert(tasks).values(
+                            id=task_id,
+                            workspace_id=scope,
+                            title="Synthetic upcoming task",
+                            description="",
+                            status=status,
+                            start_date=start,
+                            due_date=due,
+                            archived_at=archived,
+                            version=1,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+
+            page_params = {"day": str(anchor_day), "limit": 1}
+            page_one_response = left.get(upcoming_url, params=page_params)
+            assert page_one_response.headers["Cache-Control"] == "no-store"
+            page_one = page_one_response.json()
+            assert [item["id"] for item in page_one["items"]] == [str(soon_id)]
+            assert page_one["next_cursor"] == str(soon_id)
+            page_two = left.get(
+                upcoming_url, params={**page_params, "after": page_one["next_cursor"]}
+            ).json()
+            assert [item["id"] for item in page_two["items"]] == [str(later_id)]
+            assert page_two["next_cursor"] is None
+            assert right.get(upcoming_url, params=page_params).status_code == 404
+            assert (
+                left.get(upcoming_url, params={**page_params, "after": str(foreign_id)}).status_code
+                == 400
+            )
+            moved = left.patch(
+                f"{task_root}/{later_id}",
+                headers={**auth, "If-Match": '"1"'},
+                json={"status": "open", "due_date": str(anchor_day)},
+            )
+            assert moved.status_code == 200
+            stale_move = left.patch(
+                f"{task_root}/{later_id}",
+                headers={**auth, "If-Match": '"1"'},
+                json={"status": "open", "due_date": str(later)},
+            )
+            assert stale_move.status_code == 409
+            assert left.get(upcoming_url, params=page_params).json()["next_cursor"] is None
 
             with owner.begin() as connection:
                 connection.execute(

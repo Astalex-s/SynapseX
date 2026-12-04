@@ -290,6 +290,9 @@ export function WorkspaceShell({ id }: { id: string }) {
           ) : current === "tasks" ? (
             <TaskList key="all-tasks" view="all" workspaceId={id} canEdit={workspace.canEdit}
               detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
+          ) : current === "upcoming" ? (
+            <TaskList key="upcoming" view="upcoming" workspaceId={id} canEdit={workspace.canEdit}
+              detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
           ) : (
