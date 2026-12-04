@@ -1,4 +1,5 @@
 import re
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from .inbox import (
     VersionConflict,
     decode_cursor,
 )
+from .tasks import Task, TaskNotFound, TaskPage, TaskService, TaskStatus
 
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 PageCursor = Annotated[str | None, Query(max_length=180)]
@@ -62,7 +64,7 @@ def read_version_tag(value: str | None) -> int:
     return int(match[1])
 
 
-def with_version(response: Response, item: InboxItem) -> InboxItem:
+def with_version[T: InboxItem | Task](response: Response, item: T) -> T:
     response.headers["ETag"] = f'"{item.version}"'
     response.headers["Cache-Control"] = "no-store"
     return item
@@ -70,6 +72,27 @@ def with_version(response: Response, item: InboxItem) -> InboxItem:
 
 def missing_item() -> ApiProblem:
     return ApiProblem(404, "inbox_item_not_found", "Запись не найдена")
+
+
+def authorize_workspace(
+    identity: IdentityService | None,
+    workspace_id: UUID,
+    cookie: str | None,
+    origin: str,
+    mutation: tuple[str | None, str | None] | None = None,
+) -> UUID:
+    token, user = require_session(identity, cookie)
+    if identity is None:
+        raise ApiProblem(503, "planning_unavailable", "Планировщик недоступен")
+    if mutation is not None:
+        require_origin(mutation[0], origin)
+        require_csrf(token, mutation[1])
+    membership = identity.visible_workspaces(user.user_id, workspace_id=workspace_id)
+    if not membership:
+        raise ApiProblem(404, "workspace_not_found", "Рабочее пространство не найдено")
+    if mutation is not None and membership[0].role not in EDIT_ROLES:
+        raise ApiProblem(403, "workspace_read_only", "У вас нет права изменять записи")
+    return user.user_id
 
 
 def inbox_router(
@@ -86,18 +109,10 @@ def inbox_router(
         cookie: str | None,
         mutation: tuple[str | None, str | None] | None = None,
     ) -> tuple[InboxService, UUID]:
-        token, user = require_session(identity, cookie)
-        if identity is None or inbox is None:
+        actor_id = authorize_workspace(identity, workspace_id, cookie, origin, mutation)
+        if inbox is None:
             raise ApiProblem(503, "inbox_unavailable", "Входящие недоступны")
-        if mutation is not None:
-            require_origin(mutation[0], origin)
-            require_csrf(token, mutation[1])
-        membership = identity.visible_workspaces(user.user_id, workspace_id=workspace_id)
-        if not membership:
-            raise ApiProblem(404, "workspace_not_found", "Рабочее пространство не найдено")
-        if mutation is not None and membership[0].role not in EDIT_ROLES:
-            raise ApiProblem(403, "workspace_read_only", "У вас нет права изменять входящие")
-        return inbox, user.user_id
+        return inbox, actor_id
 
     @router.get("", operation_id="list_inbox_items", responses=problem_responses(400))
     def list_items(
@@ -191,5 +206,93 @@ def inbox_router(
                 409, "version_conflict", "Запись уже изменилась. Загрузите текущую версию"
             ) from error
         return with_version(response, item)
+
+    return router
+
+
+class TaskChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: TaskStatus
+    due_date: date | None
+
+
+def task_router(
+    identity: IdentityService | None, tasks: TaskService | None, origin: str
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/workspaces/{workspace_id}",
+        tags=["tasks"],
+        responses=problem_responses(401, 403, 404, 422, 503),
+    )
+
+    def service() -> TaskService:
+        if tasks is None:
+            raise ApiProblem(503, "tasks_unavailable", "Задачи недоступны")
+        return tasks
+
+    @router.post(
+        "/inbox/{entry_id}/task",
+        operation_id="convert_inbox_to_task",
+        responses={200: {"headers": VERSION_HEADERS}},
+    )
+    def convert(
+        workspace_id: UUID,
+        entry_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Task:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            return with_version(response, service().from_inbox(workspace_id, entry_id))
+        except InboxNotFound as error:
+            raise missing_item() from error
+
+    @router.get("/tasks/today", operation_id="list_today_tasks")
+    def today(
+        workspace_id: UUID,
+        day: date,
+        response: Response,
+        cookie: SessionCookie = None,
+        include_completed: bool = False,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> TaskPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        response.headers["Cache-Control"] = "no-store"
+        return service().list_today(workspace_id, day, include_completed, after, limit)
+
+    @router.patch(
+        "/tasks/{task_id}",
+        operation_id="update_task_schedule",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def change(
+        workspace_id: UUID,
+        task_id: UUID,
+        payload: TaskChange,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Task:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            return with_version(
+                response,
+                service().change(
+                    workspace_id,
+                    task_id,
+                    read_version_tag(if_match),
+                    payload.status,
+                    payload.due_date,
+                ),
+            )
+        except TaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Задача уже изменилась") from error
 
     return router

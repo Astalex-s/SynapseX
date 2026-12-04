@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { BrandMark } from "../../brand-mark";
-import { createInboxItem, inboxErrorMessage } from "../../../features/inbox/api";
+import { createInboxItem } from "../../../features/inbox/api";
 import { InboxList } from "../../../features/inbox/inbox-list";
+import { Today } from "../../../features/planning/today";
+import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import styles from "./workspace.module.css";
 
 const labels = {
@@ -37,7 +39,7 @@ type WorkspaceState =
 const sections = Object.keys(labels) as Section[];
 const customSections = sections.filter((section) => section !== "settings");
 const mobileSections: Section[] = ["today", "projects", "ai"];
-const defaults: Preferences = { dark: false, collapsed: false, openOnly: false, favorites: [], hidden: [] };
+const defaults: Preferences = { dark: false, collapsed: false, openOnly: true, favorites: [], hidden: [] };
 const preferenceEvent = "synapsex:preferences";
 
 function isSection(value: string): value is Section {
@@ -69,7 +71,7 @@ function parsePreferences(value: string): Preferences {
     return {
       dark: saved.dark === true,
       collapsed: saved.collapsed === true,
-      openOnly: saved.openOnly === true,
+      openOnly: saved.openOnly !== false,
       favorites: customSections.filter((section) => saved.favorites?.includes(section)),
       hidden: customSections.filter((section) => saved.hidden?.includes(section)),
     };
@@ -166,7 +168,7 @@ export function WorkspaceShell({ id }: { id: string }) {
       quickCreate.current?.close();
       window.location.hash = "inbox";
     } catch (error) {
-      setCreateError(inboxErrorMessage(error));
+      setCreateError(workspaceErrorMessage(error));
     } finally {
       setCreating(false);
     }
@@ -259,7 +261,7 @@ export function WorkspaceShell({ id }: { id: string }) {
                 <h2>План на день</h2>
                 <button type="button" aria-pressed={preferences.openOnly} onClick={() => updatePreferences({ openOnly: !preferences.openOnly })}>Только открытые</button>
               </div>
-              <p>{preferences.openOnly ? "Открытых задач пока нет." : "На сегодня пока нет задач."}</p>
+              <Today key={String(preferences.openOnly)} workspaceId={id} canEdit={workspace.canEdit} openOnly={preferences.openOnly} />
             </div>
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />

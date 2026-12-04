@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { editInboxItem, getInboxItem, InboxError, inboxErrorMessage, listInbox, type InboxItem } from "./api";
-import styles from "./inbox-list.module.css";
+import { WorkspaceApiError, workspaceErrorMessage } from "../../shared/workspace-api";
+import styles from "../../shared/record-list.module.css";
+import { convertInboxItem, editInboxItem, getInboxItem, listInbox, type InboxItem } from "./api";
 
 export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
   const [items, setItems] = useState<InboxItem[]>([]);
@@ -13,6 +14,8 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
   const [edit, setEdit] = useState<{ item: InboxItem; body: string; conflict: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
+  const [converting, setConverting] = useState<string | null>(null);
+  const [conversion, setConversion] = useState<{ id: string; error?: string } | null>(null);
 
   useEffect(() => {
     const request = new AbortController();
@@ -21,7 +24,7 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
       setItems(items);
       setCursor(next_cursor ?? null);
     }).catch((error: unknown) => {
-      if (!request.signal.aborted) setLoadError(inboxErrorMessage(error));
+      if (!request.signal.aborted) setLoadError(workspaceErrorMessage(error));
     }).finally(() => {
       if (!request.signal.aborted) setLoading(false);
     });
@@ -37,7 +40,7 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
       setItems((previous) => [...previous, ...items]);
       setCursor(next_cursor ?? null);
     } catch (error) {
-      setLoadError(inboxErrorMessage(error));
+      setLoadError(workspaceErrorMessage(error));
     } finally {
       setLoading(false);
     }
@@ -53,8 +56,8 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
       setEdit(null);
     } catch (error) {
-      if (error instanceof InboxError && error.status === 409) setEdit({ ...edit, conflict: true });
-      setEditError(inboxErrorMessage(error));
+      if (error instanceof WorkspaceApiError && error.status === 409) setEdit({ ...edit, conflict: true });
+      setEditError(workspaceErrorMessage(error));
     } finally {
       setSaving(false);
     }
@@ -70,9 +73,23 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
       setEdit({ ...edit, item: current, conflict: false });
       setEditError("");
     } catch (error) {
-      setEditError(inboxErrorMessage(error));
+      setEditError(workspaceErrorMessage(error));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function convert(item: InboxItem) {
+    if (converting) return;
+    setConverting(item.id);
+    setConversion(null);
+    try {
+      await convertInboxItem(item);
+      setConversion({ id: item.id });
+    } catch (error) {
+      setConversion({ id: item.id, error: workspaceErrorMessage(error) });
+    } finally {
+      setConverting(null);
     }
   }
 
@@ -101,10 +118,15 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
               <button type="button" disabled={saving} onClick={() => setEdit(null)}>Отмена</button>
             </div>
           </form>
-        ) : canEdit && <button type="button" disabled={edit !== null} onClick={() => {
-          setEditError("");
-          setEdit({ item, body: item.body, conflict: false });
-        }}>Изменить</button>}
+        ) : canEdit && <div className={styles.actions}>
+          <button type="button" disabled={edit !== null} onClick={() => {
+            setEditError("");
+            setEdit({ item, body: item.body, conflict: false });
+          }}>Изменить</button>
+          <button type="button" disabled={converting !== null} onClick={() => convert(item)}>Создать задачу</button>
+        </div>}
+        {conversion?.id === item.id && (conversion.error ? <p role="alert">{conversion.error}</p> :
+          <p role="status">Задача доступна в разделе <a href="#today">Сегодня</a>.</p>)}
       </li>)}
     </ul>
     {cursor && <button type="button" disabled={loading} onClick={loadMore}>Показать ещё</button>}

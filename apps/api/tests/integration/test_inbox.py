@@ -15,8 +15,9 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.planning.inbox import InboxService
-from synapsex.modules.planning.router import inbox_router
-from synapsex.modules.planning.schema import inbox_creations, inbox_items
+from synapsex.modules.planning.router import inbox_router, task_router
+from synapsex.modules.planning.schema import inbox_creations, inbox_items, tasks
+from synapsex.modules.planning.tasks import TaskService
 
 ORIGIN = "https://synapsex.test"
 PASSWORD = "synthetic-only-inbox-test-password"
@@ -55,6 +56,7 @@ def test_postgresql_inbox_contract() -> None:
     register_problem_handlers(api)
     api.include_router(identity_router(identity, ORIGIN))
     api.include_router(inbox_router(identity, InboxService(runtime), ORIGIN))
+    api.include_router(task_router(identity, TaskService(runtime), ORIGIN))
 
     try:
         with TestClient(api, base_url=ORIGIN) as left, TestClient(api, base_url=ORIGIN) as right:
@@ -137,6 +139,45 @@ def test_postgresql_inbox_contract() -> None:
             assert right.get(second_url, params={"cursor": page["next_cursor"]}).status_code == 400
             assert left.get(first_url, params={"limit": 101}).status_code == 422
 
+            conversion_url = f"{url}/task"
+            response = left.post(conversion_url, headers=auth)
+            assert response.status_code == 200
+            task = response.json()
+            assert task["source_inbox_id"] == created["id"] and task["title"] == "Updated"
+            assert left.post(conversion_url, headers=auth).json() == task
+            right_auth = {
+                "Origin": ORIGIN,
+                "X-CSRF-Token": right.get("/api/v1/session").json()["csrf_token"],
+            }
+            assert right.post(conversion_url, headers=right_auth).status_code == 404
+            task_root = f"/api/v1/workspaces/{first_space}/tasks"
+            task_url = f"{task_root}/{task['id']}"
+            today = {"day": "2026-12-04"}
+            assert left.get(f"{task_root}/today", params=today).json()["items"] == [task]
+            assert right.get(f"{task_root}/today", params=today).status_code == 404
+            future = left.patch(
+                task_url, headers=update_headers, json={"status": "open", "due_date": "2026-12-05"}
+            )
+            assert future.status_code == 200
+            assert left.get(f"{task_root}/today", params=today).json()["items"] == []
+            completed = {"status": "completed", "due_date": "2026-12-04"}
+            assert left.patch(task_url, headers=update_headers, json=completed).status_code == 409
+            assert (
+                left.patch(
+                    task_url, headers={**auth, "If-Match": '"2"'}, json=completed
+                ).status_code
+                == 200
+            )
+            assert left.get(f"{task_root}/today", params=today).json()["items"] == []
+            assert (
+                len(
+                    left.get(
+                        f"{task_root}/today", params={**today, "include_completed": "true"}
+                    ).json()["items"]
+                )
+                == 1
+            )
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships)
@@ -173,6 +214,7 @@ def test_postgresql_inbox_contract() -> None:
                 )
     finally:
         with owner.begin() as connection:
+            connection.execute(delete(tasks).where(tasks.c.workspace_id.in_(space_ids)))
             connection.execute(
                 delete(inbox_creations).where(inbox_creations.c.workspace_id.in_(space_ids))
             )

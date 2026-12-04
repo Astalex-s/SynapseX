@@ -2,6 +2,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -58,4 +59,30 @@ inbox_creations = Table(
 )
 Index(
     "ix_inbox_creations_workspace_item", inbox_creations.c.workspace_id, inbox_creations.c.item_id
+)
+
+tasks = Table(
+    "tasks",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("workspace_id", Uuid, ForeignKey("workspaces.id"), nullable=False),
+    Column("source_inbox_id", Uuid, nullable=True),
+    Column("title", Text, nullable=False),
+    Column("description", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("due_date", Date),
+    Column("version", BigInteger, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "source_inbox_id"],
+        ["inbox_items.workspace_id", "inbox_items.id"],
+        name="fk_task_source_inbox",
+    ),
+    UniqueConstraint("workspace_id", "source_inbox_id", name="uq_task_source_inbox"),
+    CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="task_title_length"),
+    CheckConstraint("status IN ('open', 'completed')", name="task_status"),
+    CheckConstraint("version > 0 AND updated_at >= created_at", name="task_version_and_time"),
+    Index("ix_tasks_workspace_id", "workspace_id", "id"),
+    Index("ix_tasks_workspace_due", "workspace_id", "due_date", "id"),
 )

@@ -73,6 +73,18 @@ test("saves a quick entry, retains it after reload and lets a user resolve a sta
     await expect(row.getByRole("textbox")).toHaveValue(`${body} edited`);
     await row.getByRole("button", { name: "Сохранить" }).click();
     await expect(page.getByText(`${body} edited`, { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: "Создать задачу" }).click();
+    await row.getByRole("link", { name: "Сегодня" }).click();
+    const task = page.getByRole("listitem").filter({ hasText: body });
+    await expect(task).toBeVisible();
+    await task.getByText("Источник", { exact: true }).click();
+    await expect(task.getByText(`${body} edited`, { exact: true }).last()).toBeVisible();
+    await task.getByRole("button", { name: "Перенести" }).click();
+    await task.getByLabel("Срок").fill("2000-01-01");
+    await task.getByRole("button", { name: "Сохранить срок" }).click();
+    await expect(page.getByRole("heading", { name: "Просрочено" })).toBeVisible();
+    await task.getByRole("button", { name: "Завершить" }).click();
+    await expect(task).toHaveCount(0);
   } finally {
     expect((await request.delete("/api/v1/session", { headers })).status()).toBe(204);
   }

@@ -1,0 +1,144 @@
+from datetime import UTC, date, datetime
+from typing import Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel
+from sqlalchemy import Engine, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+
+from synapsex.api_contract import UtcDateTime
+
+from .inbox import InboxNotFound, VersionConflict
+from .schema import inbox_items, tasks
+
+TaskStatus = Literal["open", "completed"]
+
+
+class Task(BaseModel):
+    id: UUID
+    workspace_id: UUID
+    source_inbox_id: UUID | None
+    title: str
+    description: str
+    status: TaskStatus
+    due_date: date | None
+    version: int
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
+
+
+class TaskPage(BaseModel):
+    items: list[Task]
+    next_cursor: UUID | None
+
+
+class TaskNotFound(Exception):
+    pass
+
+
+class TaskService:
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
+    def from_inbox(self, scope: UUID, entry: UUID) -> Task:
+        with self.engine.begin() as connection:
+            body = connection.execute(
+                select(inbox_items.c.body).where(
+                    inbox_items.c.workspace_id == scope,
+                    inbox_items.c.id == entry,
+                )
+            ).scalar_one_or_none()
+            if body is None:
+                raise InboxNotFound
+            now = datetime.now(UTC)
+            # The unique workspace/source pair makes concurrent retries return the same task.
+            statement = (
+                insert(tasks)
+                .values(
+                    id=uuid4(),
+                    workspace_id=scope,
+                    source_inbox_id=entry,
+                    title=body.partition("\n")[0].strip()[:200],
+                    description=body,
+                    status="open",
+                    due_date=None,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                .on_conflict_do_nothing(constraint="uq_task_source_inbox")
+                .returning(tasks)
+            )
+            row = connection.execute(statement).mappings().one_or_none()
+            if row is None:
+                row = (
+                    connection.execute(
+                        select(tasks).where(
+                            tasks.c.workspace_id == scope,
+                            tasks.c.source_inbox_id == entry,
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+            return Task.model_validate(dict(row))
+
+    def list_today(
+        self,
+        scope: UUID,
+        day: date,
+        include_completed: bool,
+        after: UUID | None,
+        limit: int,
+    ) -> TaskPage:
+        query = select(tasks).where(
+            tasks.c.workspace_id == scope,
+            or_(tasks.c.due_date <= day, tasks.c.due_date.is_(None)),
+        )
+        if not include_completed:
+            query = query.where(tasks.c.status == "open")
+        if after is not None:
+            query = query.where(tasks.c.id > after)
+        with self.engine.connect() as connection:
+            rows = connection.execute(query.order_by(tasks.c.id).limit(limit + 1)).mappings().all()
+        return TaskPage(
+            items=[Task.model_validate(dict(row)) for row in rows[:limit]],
+            next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
+    def change(
+        self,
+        scope: UUID,
+        task_id: UUID,
+        version: int,
+        status: TaskStatus,
+        due_date: date | None,
+    ) -> Task:
+        conditions = (tasks.c.workspace_id == scope, tasks.c.id == task_id)
+        with self.engine.begin() as connection:
+            row = (
+                connection.execute(
+                    update(tasks)
+                    .where(
+                        *conditions,
+                        tasks.c.version == version,
+                    )
+                    .values(
+                        status=status,
+                        due_date=due_date,
+                        version=tasks.c.version + 1,
+                        updated_at=func.greatest(tasks.c.updated_at, datetime.now(UTC)),
+                    )
+                    .returning(tasks)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is not None:
+                return Task.model_validate(dict(row))
+            if (
+                connection.execute(select(tasks.c.id).where(*conditions)).scalar_one_or_none()
+                is None
+            ):
+                raise TaskNotFound
+            raise VersionConflict

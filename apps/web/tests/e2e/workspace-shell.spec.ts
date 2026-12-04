@@ -6,6 +6,7 @@ const workspaceApi = "**/api/v1/workspaces/example";
 test("navigates the workspace with keyboard and touch layouts and keeps display preferences", async ({ page }) => {
   await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Рабочее пространство теста", role: "owner" } }));
   await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route("**/api/v1/workspaces/example/tasks/today?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
   let saved: { id: string; body: string } | undefined;
   const keys: string[] = [];
   await page.route("**/api/v1/workspaces/example/inbox", (route) => {
@@ -24,7 +25,7 @@ test("navigates the workspace with keyboard and touch layouts and keeps display 
   }
   await page.getByRole("button", { name: "Только открытые" }).click();
   await page.reload();
-  await expect(page.getByRole("button", { name: "Только открытые" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Только открытые" })).toHaveAttribute("aria-pressed", "false");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press("Control+k");
   await page.getByRole("searchbox").fill("Настройки");
