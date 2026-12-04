@@ -3,6 +3,7 @@
 !.env.example
 /docs/
 /synapsex-logo.png
+/synapsex-logo.svg
 node_modules/
 .next/
 .next-e2e/
