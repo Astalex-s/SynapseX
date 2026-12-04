@@ -219,6 +219,43 @@ def test_postgresql_inbox_contract() -> None:
             )
             converted = left.post(link.headers["Location"] + "/task", headers=auth)
             assert converted.status_code == 200 and converted.json()["source_url"] == synthetic_url
+            linked_task_id = converted.json()["id"]
+            detail_url = f"{task_root}/{linked_task_id}"
+            details = {
+                "title": "New title",
+                "description": "Revised description",
+                "priority": "high",
+                "estimate_seconds": 1800,
+            }
+            assert right.get(detail_url).status_code == 404
+            assert (
+                right.patch(f"{detail_url}/details", headers=right_auth, json=details).status_code
+                == 404
+            )
+            assert (
+                left.patch(
+                    f"{detail_url}/details",
+                    headers=update_headers,
+                    json={
+                        **details,
+                        "estimate_seconds": 61,
+                    },
+                ).status_code
+                == 422
+            )
+            changed_details = left.patch(
+                f"{detail_url}/details", headers=update_headers, json=details
+            )
+            assert changed_details.status_code == 200
+            assert changed_details.headers["ETag"] == '"2"'
+            assert changed_details.json()["source_text"] == synthetic_url
+            assert left.get(detail_url).json()["description"] == "Revised description"
+            assert (
+                left.patch(
+                    f"{detail_url}/details", headers=update_headers, json=details
+                ).status_code
+                == 409
+            )
 
             with owner.begin() as connection:
                 connection.execute(

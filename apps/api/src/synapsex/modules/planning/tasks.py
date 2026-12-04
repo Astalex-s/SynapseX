@@ -1,8 +1,8 @@
 from datetime import UTC, date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import Engine, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
@@ -12,6 +12,22 @@ from .inbox import InboxNotFound, VersionConflict
 from .schema import inbox_items, tasks
 
 TaskStatus = Literal["open", "completed"]
+TaskPriority = Literal["low", "normal", "high"]
+
+
+class TaskDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    description: str = Field(max_length=5000)
+    priority: TaskPriority
+    estimate_seconds: int | None = Field(ge=60, le=35_996_400, multiple_of=60)
+
+    @field_validator("title", "description")
+    @classmethod
+    def reject_null(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Text cannot contain a null character")
+        return value
 
 
 class Task(BaseModel):
@@ -19,8 +35,11 @@ class Task(BaseModel):
     workspace_id: UUID
     source_inbox_id: UUID | None
     source_url: str | None
+    source_text: str | None
     title: str
     description: str
+    priority: TaskPriority
+    estimate_seconds: int | None
     status: TaskStatus
     due_date: date | None
     version: int
@@ -60,6 +79,7 @@ class TaskService:
                     workspace_id=scope,
                     source_inbox_id=entry,
                     source_url=source.body if source.kind == "link" else None,
+                    source_text=source.body,
                     title=source.body.partition("\n")[0].strip()[:200],
                     description=source.body,
                     status="open",
@@ -84,6 +104,22 @@ class TaskService:
                     .one()
                 )
             return Task.model_validate(dict(row))
+
+    def get(self, scope: UUID, task_id: UUID) -> Task:
+        with self.engine.connect() as connection:
+            row = (
+                connection.execute(
+                    select(tasks).where(
+                        tasks.c.workspace_id == scope,
+                        tasks.c.id == task_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            raise TaskNotFound
+        return Task.model_validate(dict(row))
 
     def list_today(
         self,
@@ -116,6 +152,12 @@ class TaskService:
         status: TaskStatus,
         due_date: date | None,
     ) -> Task:
+        return self._apply(scope, task_id, version, {"status": status, "due_date": due_date})
+
+    def edit_details(self, scope: UUID, task_id: UUID, version: int, details: TaskDetails) -> Task:
+        return self._apply(scope, task_id, version, details.model_dump())
+
+    def _apply(self, scope: UUID, task_id: UUID, version: int, changes: dict[str, object]) -> Task:
         conditions = (tasks.c.workspace_id == scope, tasks.c.id == task_id)
         with self.engine.begin() as connection:
             row = (
@@ -126,8 +168,7 @@ class TaskService:
                         tasks.c.version == version,
                     )
                     .values(
-                        status=status,
-                        due_date=due_date,
+                        **changes,
                         version=tasks.c.version + 1,
                         updated_at=func.greatest(tasks.c.updated_at, datetime.now(UTC)),
                     )

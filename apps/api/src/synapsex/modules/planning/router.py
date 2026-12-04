@@ -28,7 +28,7 @@ from .inbox import (
     decode_cursor,
     validate_link,
 )
-from .tasks import Task, TaskNotFound, TaskPage, TaskService, TaskStatus
+from .tasks import Task, TaskDetails, TaskNotFound, TaskPage, TaskService, TaskStatus
 
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 PageCursor = Annotated[str | None, Query(max_length=180)]
@@ -273,6 +273,47 @@ def task_router(
         authorize_workspace(identity, workspace_id, cookie, origin)
         response.headers["Cache-Control"] = "no-store"
         return service().list_today(workspace_id, day, include_completed, after, limit)
+
+    @router.get(
+        "/tasks/{task_id}", operation_id="get_task", responses={200: {"headers": VERSION_HEADERS}}
+    )
+    def get_task(
+        workspace_id: UUID,
+        task_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> Task:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            return with_version(response, service().get(workspace_id, task_id))
+        except TaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
+
+    @router.patch(
+        "/tasks/{task_id}/details",
+        operation_id="update_task_details",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def edit_task(
+        workspace_id: UUID,
+        task_id: UUID,
+        payload: TaskDetails,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Task:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            return with_version(
+                response,
+                service().edit_details(workspace_id, task_id, read_version_tag(if_match), payload),
+            )
+        except TaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Задача уже изменилась") from error
 
     @router.patch(
         "/tasks/{task_id}",

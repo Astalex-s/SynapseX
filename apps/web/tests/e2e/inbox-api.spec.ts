@@ -97,6 +97,28 @@ test("saves a quick entry, retains it after reload and lets a user resolve a sta
     const linkedTask = page.getByRole("listitem").filter({ hasText: source });
     await linkedTask.getByText("Источник", { exact: true }).click();
     await expect(linkedTask.getByRole("link", { name: source })).toHaveAttribute("href", source);
+    await linkedTask.getByRole("button", { name: "Изменить задачу" }).click();
+    const newTitle = `Task ${crypto.randomUUID()}`;
+    await linkedTask.getByLabel("Заголовок").fill(newTitle);
+    await linkedTask.getByLabel("Описание").fill("Revised synthetic details");
+    await linkedTask.getByLabel("Приоритет").selectOption("high");
+    await linkedTask.getByLabel("Оценка в минутах").fill("45");
+    const today = await (await request.get(`/api/v1/workspaces/${workspace.id}/tasks/today?day=2100-01-01`)).json();
+    const linkedRecord = today.items.find((item: { source_url: string }) => item.source_url === source);
+    expect(await request.patch(`/api/v1/workspaces/${workspace.id}/tasks/${linkedRecord.id}/details`, {
+      headers: { ...headers, "If-Match": '"1"' },
+      data: { title: "Concurrent title", description: "", priority: "normal", estimate_seconds: null },
+    })).toBeOK();
+    await linkedTask.getByRole("button", { name: "Сохранить задачу" }).click();
+    await expect(linkedTask.getByRole("alert")).toBeVisible();
+    await linkedTask.getByRole("button", { name: "Загрузить текущую версию" }).click();
+    await expect(linkedTask.getByLabel("Заголовок")).toHaveValue(newTitle);
+    await linkedTask.getByRole("button", { name: "Сохранить задачу" }).click();
+    const changedTask = page.getByRole("listitem").filter({ hasText: newTitle });
+    await expect(changedTask.getByText("Высокий приоритет · 45 мин.")).toBeVisible();
+    await page.reload();
+    await changedTask.getByText("Источник", { exact: true }).click();
+    await expect(changedTask.getByRole("link", { name: source })).toHaveAttribute("href", source);
   } finally {
     expect((await request.delete("/api/v1/session", { headers })).status()).toBe(204);
   }

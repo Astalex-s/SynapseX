@@ -4,6 +4,7 @@ import type { components } from "@synapsex/api-client";
 import { useEffect, useState, type FormEvent } from "react";
 import { workspaceErrorMessage, json, write } from "../../shared/workspace-api";
 import styles from "../../shared/record-list.module.css";
+import { priorities, TaskEditor } from "./task-editor";
 
 type Task = components["schemas"]["Task"];
 type TaskPage = components["schemas"]["TaskPage"];
@@ -21,11 +22,12 @@ function groupTask(task: Task, day: string) {
   return task.due_date < day ? groups[0] : groups[1];
 }
 
-function TaskRow({ task, change, disabled }: {
-  task: Task; change: ((changes: TaskChange) => void) | null; disabled: boolean;
+function TaskRow({ task, change, disabled, onSaved }: {
+  task: Task; change: ((changes: TaskChange) => void) | null; disabled: boolean; onSaved: (task: Task) => void;
 }) {
   const [date, setDate] = useState(task.due_date ?? "");
   const [scheduling, setScheduling] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   function schedule(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -34,13 +36,19 @@ function TaskRow({ task, change, disabled }: {
 
   return <li>
     <p>{task.title} {task.status === "completed" && <span>· Выполнена</span>}</p>
+    <p>{priorities[task.priority]} приоритет{task.estimate_seconds != null && ` · ${task.estimate_seconds / 60} мин.`}</p>
     {task.due_date && <time dateTime={task.due_date}>{task.due_date}</time>}
     {task.source_inbox_id && <details><summary>Источник</summary>
       {task.source_url && /^https?:\/\//i.test(task.source_url)
         ? <p><a href={task.source_url} target="_blank" rel="noreferrer">{task.source_url}</a></p>
-        : <p>{task.description}</p>}
+        : <p>{task.source_text}</p>}
     </details>}
-    {change && <div className={styles.actions}>
+    {editing && <TaskEditor task={task} onCancel={() => setEditing(false)} onSaved={(saved) => {
+      setEditing(false);
+      onSaved(saved);
+    }} />}
+    {change && !editing && <div className={styles.actions}>
+      <button type="button" disabled={disabled} onClick={() => { setScheduling(false); setEditing(true); }}>Изменить задачу</button>
       <button type="button" disabled={disabled} onClick={() => change({
         status: task.status === "open" ? "completed" : "open", due_date: task.due_date ?? null,
       })}>{task.status === "open" ? "Завершить" : "Вернуть в работу"}</button>
@@ -129,7 +137,8 @@ export function Today({ workspaceId, canEdit, openOnly }: {
       return items.length > 0 && <section key={group}>
         <h2>{group}</h2>
         <ul className={styles.items}>{items.map((task) => <TaskRow key={`${task.id}:${task.version}`}
-          task={task} disabled={busy || loading} change={canEdit ? (values) => change(task, values) : null} />)}</ul>
+          task={task} disabled={busy || loading} change={canEdit ? (values) => change(task, values) : null}
+          onSaved={(saved) => setTasks((list) => list.map((item) => item.id === saved.id ? saved : item))} />)}</ul>
       </section>;
     })}
     {after && <button type="button" disabled={busy || loading} onClick={more}>Показать ещё</button>}

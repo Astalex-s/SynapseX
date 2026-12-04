@@ -3,3 +3,6 @@
 .items p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .items textarea { display: block; box-sizing: border-box; width: 100%; min-height: 88px; padding: 8px; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 8px; }
+.editor { display: grid; gap: 8px; max-inline-size: 40rem; }
+.editor label { display: grid; gap: 4px; }
+.editor input, .editor select { box-sizing: border-box; inline-size: 100%; min-block-size: 44px; padding: 8px; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); }
