@@ -18,6 +18,7 @@ class Task(BaseModel):
     id: UUID
     workspace_id: UUID
     source_inbox_id: UUID | None
+    source_url: str | None
     title: str
     description: str
     status: TaskStatus
@@ -42,13 +43,13 @@ class TaskService:
 
     def from_inbox(self, scope: UUID, entry: UUID) -> Task:
         with self.engine.begin() as connection:
-            body = connection.execute(
-                select(inbox_items.c.body).where(
+            source = connection.execute(
+                select(inbox_items.c.body, inbox_items.c.kind).where(
                     inbox_items.c.workspace_id == scope,
                     inbox_items.c.id == entry,
                 )
-            ).scalar_one_or_none()
-            if body is None:
+            ).one_or_none()
+            if source is None:
                 raise InboxNotFound
             now = datetime.now(UTC)
             # The unique workspace/source pair makes concurrent retries return the same task.
@@ -58,8 +59,9 @@ class TaskService:
                     id=uuid4(),
                     workspace_id=scope,
                     source_inbox_id=entry,
-                    title=body.partition("\n")[0].strip()[:200],
-                    description=body,
+                    source_url=source.body if source.kind == "link" else None,
+                    title=source.body.partition("\n")[0].strip()[:200],
+                    description=source.body,
                     status="open",
                     due_date=None,
                     version=1,

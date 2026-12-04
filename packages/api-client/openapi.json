@@ -122,6 +122,21 @@
             "minLength": 1,
             "title": "Body",
             "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "text",
+                  "link"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
           }
         },
         "required": [
@@ -144,6 +159,15 @@
           "id": {
             "format": "uuid",
             "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "text",
+            "enum": [
+              "text",
+              "link"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "updated_at": {
@@ -325,6 +349,17 @@
             ],
             "title": "Source Inbox Id"
           },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
           "status": {
             "enum": [
               "open",
@@ -356,6 +391,7 @@
           "id",
           "workspace_id",
           "source_inbox_id",
+          "source_url",
           "title",
           "description",
           "status",

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { BrandMark } from "../../brand-mark";
-import { createInboxItem } from "../../../features/inbox/api";
+import { createInboxItem, type InboxKind } from "../../../features/inbox/api";
 import { InboxList } from "../../../features/inbox/inbox-list";
 import { Today } from "../../../features/planning/today";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
@@ -85,10 +85,11 @@ export function WorkspaceShell({ id }: { id: string }) {
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
+  const [draftKind, setDraftKind] = useState<InboxKind>("text");
   const [inboxRevision, setInboxRevision] = useState(0);
   const [createError, setCreateError] = useState("");
   const [creating, setCreating] = useState(false);
-  const submission = useRef<{ workspace: string; body: string; key: string } | null>(null);
+  const submission = useRef<{ workspace: string; body: string; kind: InboxKind; key: string } | null>(null);
   const [temporaryPreferences, setTemporaryPreferences] = useState<Preferences | null>(null);
   const commands = useRef<HTMLDialogElement>(null);
   const quickCreate = useRef<HTMLDialogElement>(null);
@@ -154,14 +155,14 @@ export function WorkspaceShell({ id }: { id: string }) {
     if (!body || creating) return;
     // A retry after an interrupted response must keep the original creation key.
     const old = submission.current;
-    const attempt = old?.workspace === id && old.body === body
+    const attempt = old?.workspace === id && old.body === body && old.kind === draftKind
       ? old
-      : { workspace: id, body, key: crypto.randomUUID() };
+      : { workspace: id, body, kind: draftKind, key: crypto.randomUUID() };
     submission.current = attempt;
     setCreating(true);
     setCreateError("");
     try {
-      await createInboxItem(id, body, attempt.key);
+      await createInboxItem(id, body, attempt.key, attempt.kind);
       submission.current = null;
       setDraft("");
       setInboxRevision((revision) => revision + 1);
@@ -293,7 +294,16 @@ export function WorkspaceShell({ id }: { id: string }) {
       }}>
         <h2 id="workspace-quick-create">Добавить во входящие</h2>
         <form onSubmit={saveDraft}>
-          <label>Текст <textarea required autoFocus value={draft} maxLength={500} disabled={creating} onChange={(event) => setDraft(event.target.value)} /></label>
+          <label>Тип записи <select value={draftKind} disabled={creating} onChange={(event) => {
+            setDraftKind(event.target.value === "link" ? "link" : "text");
+            setCreateError("");
+          }}>
+            <option value="text">Текст</option>
+            <option value="link">Ссылка</option>
+          </select></label>
+          {draftKind === "link"
+            ? <label>Ссылка <input type="url" required value={draft} maxLength={500} disabled={creating} onChange={(event) => setDraft(event.target.value)} /></label>
+            : <label>Текст <textarea required autoFocus value={draft} maxLength={500} disabled={creating} onChange={(event) => setDraft(event.target.value)} /></label>}
           {createError && <p role="alert">{createError}</p>}
           <div className={styles.actions}>
             <button className={styles.primary} disabled={creating || !draft.trim()}>{creating ? "Сохраняем…" : "Сохранить"}</button>

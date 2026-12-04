@@ -35,7 +35,11 @@ function TaskRow({ task, change, disabled }: {
   return <li>
     <p>{task.title} {task.status === "completed" && <span>· Выполнена</span>}</p>
     {task.due_date && <time dateTime={task.due_date}>{task.due_date}</time>}
-    {task.source_inbox_id && <details><summary>Источник</summary><p>{task.description}</p></details>}
+    {task.source_inbox_id && <details><summary>Источник</summary>
+      {task.source_url && /^https?:\/\//i.test(task.source_url)
+        ? <p><a href={task.source_url} target="_blank" rel="noreferrer">{task.source_url}</a></p>
+        : <p>{task.description}</p>}
+    </details>}
     {change && <div className={styles.actions}>
       <button type="button" disabled={disabled} onClick={() => change({
         status: task.status === "open" ? "completed" : "open", due_date: task.due_date ?? null,

@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -24,11 +25,13 @@ inbox_items = Table(
     Column("workspace_id", Uuid, ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False),
     Column("created_by", Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
     Column("body", Text, nullable=False),
+    Column("kind", Text, nullable=False, server_default=text("'text'")),
     Column("version", BigInteger, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("workspace_id", "id", name="uq_inbox_items_workspace_id_id"),
     CheckConstraint("char_length(body) BETWEEN 1 AND 500", name="inbox_body_length"),
+    CheckConstraint("kind IN ('text', 'link')", name="inbox_item_kind"),
     CheckConstraint("version > 0", name="inbox_version_positive"),
     CheckConstraint("updated_at >= created_at", name="inbox_timestamp_order"),
 )
@@ -67,6 +70,7 @@ tasks = Table(
     Column("id", Uuid, primary_key=True),
     Column("workspace_id", Uuid, ForeignKey("workspaces.id"), nullable=False),
     Column("source_inbox_id", Uuid, nullable=True),
+    Column("source_url", Text, nullable=True),
     Column("title", Text, nullable=False),
     Column("description", Text, nullable=False),
     Column("status", Text, nullable=False),

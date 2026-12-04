@@ -30,7 +30,7 @@
   --focus: #8cbbf5;
 }
 .shell a { color: inherit; }
-.shell button, .shell input, .shell textarea { font: inherit; color: inherit; }
+.shell button, .shell input, .shell textarea, .shell select { font: inherit; color: inherit; }
 .shell button {
   min-block-size: 44px;
   padding: 8px 12px;
@@ -104,7 +104,7 @@
 }
 .shell dialog::backdrop { background: rgb(9 22 42 / 54%); }
 .shell dialog form { display: grid; gap: 8px; }
-.shell dialog input, .shell dialog textarea {
+.shell dialog input, .shell dialog textarea, .shell dialog select {
   box-sizing: border-box;
   inline-size: 100%;
   min-block-size: 44px;

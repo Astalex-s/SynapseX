@@ -85,6 +85,18 @@ test("saves a quick entry, retains it after reload and lets a user resolve a sta
     await expect(page.getByRole("heading", { name: "Просрочено" })).toBeVisible();
     await task.getByRole("button", { name: "Завершить" }).click();
     await expect(task).toHaveCount(0);
+    await page.getByRole("button", { name: "+ Добавить" }).click();
+    await page.getByLabel("Тип записи").selectOption("link");
+    const source = `https://example.test/${crypto.randomUUID()}`;
+    await page.getByRole("textbox", { name: "Ссылка" }).fill(source);
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    const linkRow = page.getByRole("listitem").filter({ hasText: source });
+    await expect(linkRow.getByRole("link", { name: source })).toHaveAttribute("href", source);
+    await linkRow.getByRole("button", { name: "Создать задачу" }).click();
+    await linkRow.getByRole("link", { name: "Сегодня" }).click();
+    const linkedTask = page.getByRole("listitem").filter({ hasText: source });
+    await linkedTask.getByText("Источник", { exact: true }).click();
+    await expect(linkedTask.getByRole("link", { name: source })).toHaveAttribute("href", source);
   } finally {
     expect((await request.delete("/api/v1/session", { headers })).status()).toBe(204);
   }

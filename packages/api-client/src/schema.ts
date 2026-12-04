@@ -294,6 +294,8 @@ export interface components {
         InboxInput: {
             /** Body */
             body: string;
+            /** Kind */
+            kind?: ("text" | "link") | null;
         };
         /** InboxItem */
         InboxItem: {
@@ -309,6 +311,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Kind
+             * @default text
+             * @enum {string}
+             */
+            kind: "text" | "link";
             /**
              * Updated At
              * Format: date-time
@@ -381,6 +389,8 @@ export interface components {
             id: string;
             /** Source Inbox Id */
             source_inbox_id: string | null;
+            /** Source Url */
+            source_url: string | null;
             /**
              * Status
              * @enum {string}

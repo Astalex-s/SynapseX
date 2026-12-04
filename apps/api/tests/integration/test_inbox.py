@@ -1,7 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from argon2 import PasswordHasher
@@ -121,6 +121,16 @@ def test_postgresql_inbox_contract() -> None:
             assert stale.json()["request_id"] == stale.headers["X-Request-ID"]
             assert left.get(url).json()["body"] == "Updated"
             assert submit() == created
+            with owner.begin() as connection:
+                # The original text receipts predate kind and must still replay.
+                connection.execute(
+                    update(inbox_creations)
+                    .where(inbox_creations.c.idempotency_key == UUID(key))
+                    .values(
+                        response={name: value for name, value in created.items() if name != "kind"}
+                    )
+                )
+            assert submit() == created
 
             next_item = left.post(
                 first_url,
@@ -177,6 +187,38 @@ def test_postgresql_inbox_contract() -> None:
                 )
                 == 1
             )
+
+            link_headers = {**auth, "Idempotency-Key": str(uuid4())}
+            synthetic_url = "https://example.test/task?source=inbox"
+            for bad in (
+                "javascript:alert(1)",
+                "https://user@example.test",
+                "https://example.test/a b",
+            ):
+                failure = left.post(
+                    first_url, headers=link_headers, json={"kind": "link", "body": bad}
+                )
+                assert failure.status_code == 422
+            link = left.post(
+                first_url, headers=link_headers, json={"kind": "link", "body": synthetic_url}
+            )
+            assert link.status_code == 201 and link.json()["kind"] == "link"
+            assert (
+                left.post(first_url, headers=link_headers, json={"body": synthetic_url}).status_code
+                == 409
+            )
+            assert (
+                left.patch(
+                    link.headers["Location"],
+                    headers=update_headers,
+                    json={
+                        "body": "javascript:alert(1)",
+                    },
+                ).status_code
+                == 422
+            )
+            converted = left.post(link.headers["Location"] + "/task", headers=auth)
+            assert converted.status_code == 200 and converted.json()["source_url"] == synthetic_url
 
             with owner.begin() as connection:
                 connection.execute(

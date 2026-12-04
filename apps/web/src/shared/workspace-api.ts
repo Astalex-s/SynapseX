@@ -1,18 +1,23 @@
 import type { components } from "@synapsex/api-client";
 
 export class WorkspaceApiError extends Error {
-  constructor(readonly status: number) {
-    super(status === 409
+  constructor(readonly status: number, detail?: string) {
+    super(detail ?? (status === 409
       ? "Запись уже изменилась. Загрузите текущую версию перед сохранением."
       : status === 401 ? "Войдите снова, чтобы продолжить."
       : status === 403 || status === 404 ? "Действие недоступно."
-      : "Не удалось выполнить запрос. Попробуйте ещё раз.");
+      : "Не удалось выполнить запрос. Попробуйте ещё раз."));
   }
 }
 
 export async function json<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: "no-store", ...options });
-  if (!response.ok) throw new WorkspaceApiError(response.status);
+  if (!response.ok) {
+    const problem: { detail?: string } | null =
+      response.headers.get("content-type")?.includes("application/problem+json")
+        ? await response.json().catch(() => null) : null;
+    throw new WorkspaceApiError(response.status, response.status === 422 ? problem?.detail : undefined);
+  }
   return response.json();
 }
 

@@ -20,11 +20,13 @@ from synapsex.identity.service import IdentityService
 from .inbox import (
     IdempotencyConflict,
     InboxItem,
+    InboxKind,
     InboxNotFound,
     InboxPage,
     InboxService,
     VersionConflict,
     decode_cursor,
+    validate_link,
 )
 from .tasks import Task, TaskNotFound, TaskPage, TaskService, TaskStatus
 
@@ -46,6 +48,7 @@ VERSION_HEADERS = {
 class InboxInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    kind: InboxKind | None = None
 
     @field_validator("body")
     @classmethod
@@ -158,7 +161,11 @@ def inbox_router(
     ) -> InboxItem:
         service, user_id = authorize(workspace_id, cookie, (request_origin, csrf))
         try:
-            item = service.create(workspace_id, user_id, idempotency_key, payload.body)
+            kind = payload.kind or "text"
+            body = validate_link(payload.body) if kind == "link" else payload.body
+            item = service.create(workspace_id, user_id, idempotency_key, body, kind)
+        except ValueError as error:
+            raise ApiProblem(422, "invalid_inbox_link", str(error)) from error
         except IdempotencyConflict as error:
             raise ApiProblem(
                 409, "idempotency_conflict", "Этот ключ уже использован для другого текста"
@@ -198,7 +205,11 @@ def inbox_router(
     ) -> InboxItem:
         service, _ = authorize(workspace_id, cookie, (request_origin, csrf))
         try:
-            item = service.change(workspace_id, item_id, read_version_tag(if_match), payload.body)
+            item = service.change(
+                workspace_id, item_id, read_version_tag(if_match), payload.body, payload.kind
+            )
+        except ValueError as error:
+            raise ApiProblem(422, "invalid_inbox_link", str(error)) from error
         except InboxNotFound as error:
             raise missing_item() from error
         except VersionConflict as error:

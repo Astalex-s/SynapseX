@@ -106,10 +106,12 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
     {!loading && !loadError && items.length === 0 && <p>Во входящих пока пусто.</p>}
     <ul className={styles.items}>
       {items.map((item) => <li key={item.id}>
-        <p>{item.body}</p>
+        <p>{item.kind === "link" && /^https?:\/\//i.test(item.body)
+          ? <a href={item.body} target="_blank" rel="noreferrer">{item.body}</a>
+          : item.body}</p>
         {edit?.item.id === item.id ? (
           <form onSubmit={save}>
-            <label>Текст записи <textarea autoFocus value={edit.body} maxLength={500} required disabled={saving}
+            <label>{item.kind === "link" ? "Ссылка" : "Текст записи"} <textarea autoFocus value={edit.body} maxLength={500} required disabled={saving}
               onChange={(event) => setEdit({ ...edit, body: event.target.value })} /></label>
             {editError && <p role="alert">{editError}</p>}
             <div className={styles.actions}>

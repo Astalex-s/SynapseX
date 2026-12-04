@@ -2,6 +2,8 @@ import base64
 import binascii
 import hashlib
 from datetime import UTC, datetime
+from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
@@ -12,11 +14,14 @@ from synapsex.api_contract import UtcDateTime
 
 from .schema import inbox_creations, inbox_items
 
+InboxKind = Literal["text", "link"]
+
 
 class InboxItem(BaseModel):
     id: UUID
     workspace_id: UUID
     body: str
+    kind: InboxKind = "text"
     version: int
     created_at: UtcDateTime
     updated_at: UtcDateTime
@@ -37,6 +42,23 @@ class InboxNotFound(Exception):
 
 class VersionConflict(Exception):
     pass
+
+
+def validate_link(body: str) -> str:
+    try:
+        if (
+            any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in body)
+            or "\\" in body
+        ):
+            raise ValueError
+        url = urlsplit(body)
+        if url.scheme not in {"http", "https"} or not url.hostname or "@" in url.netloc:
+            raise ValueError
+        # Accessing the port also rejects malformed or out-of-range values.
+        _ = url.port
+    except ValueError:
+        raise ValueError("Ожидается URL http или https без данных для входа") from None
+    return body
 
 
 def encode_cursor(item: InboxItem) -> str:
@@ -65,17 +87,21 @@ class InboxService:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
-    def create(self, workspace_id: UUID, actor_id: UUID, key: UUID, body: str) -> InboxItem:
+    def create(
+        self, workspace_id: UUID, actor_id: UUID, key: UUID, body: str, kind: InboxKind = "text"
+    ) -> InboxItem:
         now = datetime.now(UTC)
         item = InboxItem(
             id=uuid4(),
             workspace_id=workspace_id,
             body=body,
+            kind=kind,
             version=1,
             created_at=now,
             updated_at=now,
         )
-        digest = hashlib.sha256(body.encode()).digest()
+        # Keep the original digest for existing text receipts. NUL is excluded from all bodies.
+        digest = hashlib.sha256((body if kind == "text" else f"link\x00{body}").encode()).digest()
         with self.engine.begin() as connection:
             # A competing request waits for the key reservation to commit or roll back.
             reserved = connection.execute(
@@ -137,15 +163,26 @@ class InboxService:
             items=items, next_cursor=encode_cursor(items[-1]) if len(rows) > limit else None
         )
 
-    def change(self, workspace_id: UUID, item_id: UUID, version: int, body: str) -> InboxItem:
+    def change(
+        self, workspace_id: UUID, item_id: UUID, version: int, body: str, kind: InboxKind | None
+    ) -> InboxItem:
         scope = (inbox_items.c.workspace_id == workspace_id, inbox_items.c.id == item_id)
         with self.engine.begin() as connection:
+            if kind is None:
+                current = connection.execute(
+                    select(inbox_items.c.kind).where(*scope, inbox_items.c.version == version)
+                ).scalar_one_or_none()
+                if current is not None:
+                    kind = current
+            if kind == "link":
+                validate_link(body)
             row = (
                 connection.execute(
                     update(inbox_items)
                     .where(*scope, inbox_items.c.version == version)
                     .values(
                         body=body,
+                        kind=kind if kind is not None else inbox_items.c.kind,
                         version=inbox_items.c.version + 1,
                         updated_at=func.greatest(inbox_items.c.updated_at, datetime.now(UTC)),
                     )
