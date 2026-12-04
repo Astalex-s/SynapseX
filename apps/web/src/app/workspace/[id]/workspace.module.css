@@ -1,7 +1,9 @@
 .shell {
   color-scheme: light;
   --canvas: #f3f7fc;
-  --sidebar: #132744;
+  --sidebar: rgb(15 34 61 / 88%);
+  --panel-light: rgb(89 155 244 / 26%);
+  --panel-sheen: rgb(180 216 255 / 13%);
   --surface: #fff;
   --ink: #172b49;
   --muted: #526783;
@@ -16,13 +18,15 @@
   block-size: 100dvh;
   overflow: clip;
   font-size: .9rem;
-  background: var(--canvas);
+  background: linear-gradient(145deg, #7290b7, var(--canvas) 58%);
   color: var(--ink);
 }
 .shell[data-theme="dark"] {
   color-scheme: dark;
   --canvas: #0e1b30;
-  --sidebar: #101e35;
+  --sidebar: rgb(10 22 42 / 82%);
+  --panel-light: rgb(73 129 222 / 24%);
+  --panel-sheen: rgb(167 203 255 / 10%);
   --surface: #172a46;
   --ink: #ecf4ff;
   --muted: #abbed8;
@@ -31,6 +35,7 @@
   --accent: #a9d0ff;
   --selected: #233f65;
   --focus: #8cbbf5;
+  background: linear-gradient(145deg, #1d3657, var(--canvas) 58%);
 }
 .shell a { color: inherit; }
 .shell button, .shell input, .shell textarea, .shell select { font: inherit; color: inherit; }
@@ -55,7 +60,11 @@
 .shell .skip:focus { transform: none; }
 .sidebar, .mobile {
   --focus: #bbd9ff;
+  /* The tinted surface lets the shell backdrop show through without dimming the menu text. */
   background: var(--sidebar);
+  background-image:
+    linear-gradient(148deg, var(--panel-light), transparent 42%),
+    linear-gradient(145deg, transparent 20%, var(--panel-sheen) 20.2%, transparent 33%, transparent 67%, var(--panel-sheen) 67.2%, transparent 80%);
   color: #edf5ff;
 }
 .sidebar { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 12px; }
@@ -80,7 +89,10 @@
   text-decoration: none;
 }
 .navigation a:hover, .navigation a[aria-current="page"] { color: var(--accent); background: var(--selected); }
-.sidebar a:hover, .sidebar a[aria-current="page"], .mobile a[aria-current="page"] { color: #bbd9ff; background: #28466d; }
+.sidebar a:hover, .sidebar a[aria-current="page"], .mobile a:hover, .mobile a[aria-current="page"] {
+  color: #edf5ff;
+  background: rgb(102 157 226 / 17%);
+}
 .group { padding-block-end: 8px; border-block-end: 1px solid #506682; }
 .shell .main {
   display: grid;
@@ -89,6 +101,7 @@
   min-inline-size: 0;
   min-block-size: 0;
   padding: 0;
+  background: var(--canvas);
 }
 .header, .actions, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .header, .row { justify-content: space-between; }
