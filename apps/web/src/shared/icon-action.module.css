@@ -1,0 +1,33 @@
+.action { display: inline-flex; position: relative; }
+.action .button {
+  display: grid;
+  place-items: center;
+  min-block-size: 32px;
+  inline-size: 34px;
+  padding: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+}
+.button svg { width: 18px; height: 18px; }
+.action .button:hover { background: var(--selected); }
+.tooltip {
+  position: absolute;
+  z-index: 20;
+  inset: auto 0 calc(100% + 5px) auto;
+  width: max-content;
+  max-width: min(230px, 70vw);
+  padding: 6px 9px;
+  border-radius: 6px;
+  color: #fff;
+  background: #172941;
+  font-size: .75rem;
+  line-height: 1.3;
+  pointer-events: none;
+  visibility: hidden;
+}
+.action:hover .tooltip { visibility: visible; transition: visibility 0s 3s; }
+.action:focus-within .button:focus-visible + .tooltip { visibility: visible; transition: none; }
+@media (pointer: coarse) {
+  .action .button { min-block-size: 44px; inline-size: 44px; }
+}

@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from "react";
 import { BrandMark } from "../../brand-mark";
 import { createInboxItem, type InboxKind } from "../../../features/inbox/api";
 import { InboxList } from "../../../features/inbox/inbox-list";
 import { TaskList } from "../../../features/planning/today";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
+import { PaneDivider } from "../../../shared/pane-divider";
 import styles from "./workspace.module.css";
 
 const labels = {
@@ -31,6 +32,8 @@ type Preferences = {
   openOnly: boolean;
   favorites: Section[];
   hidden: Section[];
+  sidebarWidth: number;
+  detailsWidth: number;
 };
 type WorkspaceState =
   | { kind: "loading" }
@@ -40,7 +43,7 @@ type WorkspaceState =
 const sections = Object.keys(labels) as Section[];
 const customSections = sections.filter((section) => section !== "settings");
 const mobileSections: Section[] = ["today", "projects", "ai"];
-const defaults: Preferences = { dark: false, collapsed: false, openOnly: true, favorites: [], hidden: [] };
+const defaults: Preferences = { dark: false, collapsed: false, openOnly: true, favorites: [], hidden: [], sidebarWidth: 216, detailsWidth: 330 };
 const preferenceEvent = "synapsex:preferences";
 
 function isSection(value: string): value is Section {
@@ -75,6 +78,8 @@ function parsePreferences(value: string): Preferences {
       openOnly: saved.openOnly !== false,
       favorites: customSections.filter((section) => saved.favorites?.includes(section)),
       hidden: customSections.filter((section) => saved.hidden?.includes(section)),
+      sidebarWidth: typeof saved.sidebarWidth === "number" ? Math.min(336, Math.max(168, saved.sidebarWidth)) : defaults.sidebarWidth,
+      detailsWidth: typeof saved.detailsWidth === "number" ? Math.min(500, Math.max(270, saved.detailsWidth)) : defaults.detailsWidth,
     };
   } catch {
     return defaults;
@@ -92,6 +97,7 @@ export function WorkspaceShell({ id }: { id: string }) {
   const [creating, setCreating] = useState(false);
   const submission = useRef<{ workspace: string; body: string; kind: InboxKind; key: string } | null>(null);
   const [temporaryPreferences, setTemporaryPreferences] = useState<Preferences | null>(null);
+  const [panePreview, setPanePreview] = useState<Partial<Pick<Preferences, "sidebarWidth" | "detailsWidth">>>({});
   const commands = useRef<HTMLDialogElement>(null);
   const quickCreate = useRef<HTMLDialogElement>(null);
   const more = useRef<HTMLDialogElement>(null);
@@ -99,6 +105,8 @@ export function WorkspaceShell({ id }: { id: string }) {
   const preferenceKey = `synapsex:workspace-ui:${id}`;
   const stored = useSyncExternalStore(subscribePreferences, () => readPreferences(preferenceKey), () => "");
   const preferences = temporaryPreferences ?? parsePreferences(stored);
+  const sidebarWidth = panePreview.sidebarWidth ?? preferences.sidebarWidth;
+  const detailsWidth = panePreview.detailsWidth ?? preferences.detailsWidth;
   const hash = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
   const current = isSection(hash) ? hash : "today";
 
@@ -150,6 +158,11 @@ export function WorkspaceShell({ id }: { id: string }) {
     updatePreferences({ [key]: items.includes(section) ? items.filter((item) => item !== section) : [...items, section] });
   }
 
+  function resizePane(key: "sidebarWidth" | "detailsWidth", width: number, commit: boolean) {
+    setPanePreview(commit ? {} : { [key]: width });
+    if (commit) updatePreferences({ [key]: width });
+  }
+
   async function saveDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = draft.trim();
@@ -187,7 +200,7 @@ export function WorkspaceShell({ id }: { id: string }) {
     return (
       <main>
         <p role="status">{messages[workspace.kind]}</p>
-        {workspace.kind !== "loading" && <Link href="/">К выбору пространства</Link>}
+        {workspace.kind !== "loading" && <Link href="/login">К выбору пространства</Link>}
         {(workspace.kind === "offline" || workspace.kind === "error") && (
           <button type="button" onClick={() => { setWorkspace({ kind: "loading" }); setAttempt(attempt + 1); }}>
             Повторить
@@ -213,31 +226,39 @@ export function WorkspaceShell({ id }: { id: string }) {
   }
 
   return (
-    <div className={styles.shell} data-theme={preferences.dark ? "dark" : "light"} data-collapsed={preferences.collapsed}>
+    <div className={styles.shell} data-theme={preferences.dark ? "dark" : "light"} data-collapsed={preferences.collapsed}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
       <a className={styles.skip} href="#workspace-content" onClick={(event) => {
         event.preventDefault();
         document.getElementById("workspace-content")?.focus();
       }}>К содержимому</a>
-      <aside className={styles.sidebar}>
+      <aside className={styles.sidebar} id="workspace-navigation">
         <Link href="/" className={styles.brand}><BrandMark size={36} /> SynapseX</Link>
         <nav className={styles.navigation} aria-label="Разделы">
           {favorites.length > 0 && <div className={styles.group} role="group" aria-label="Избранное">{renderLinks(favorites)}</div>}
           {renderLinks(regular)}
         </nav>
       </aside>
+      <div className={styles.sidebarEdge}>
+        {!preferences.collapsed && <PaneDivider className={styles.divider} label="Ширина навигации"
+          width={sidebarWidth} minimum={168} maximum={336}
+          onResize={(width, commit) => resizePane("sidebarWidth", width, commit)} />}
+        <button type="button" className={styles.edgeToggle} aria-controls="workspace-navigation"
+          aria-expanded={!preferences.collapsed} aria-label={preferences.collapsed ? "Показать навигацию" : "Свернуть навигацию"}
+          onClick={() => updatePreferences({ collapsed: !preferences.collapsed })}>
+          <span aria-hidden="true">{preferences.collapsed ? "›" : "‹"}</span>
+        </button>
+      </div>
       <main className={styles.main}>
         <header className={styles.header}>
           <div className={styles.actions}>
-            <button type="button" className={styles.sidebarToggle} onClick={() => updatePreferences({ collapsed: !preferences.collapsed })} aria-expanded={!preferences.collapsed}>
-              Разделы
-            </button>
-            <Link href="/">{workspace.name}</Link>
+            <Link href="/login">{workspace.name}</Link>
           </div>
           <div className={styles.actions}>
-            <button type="button" ref={search} onClick={() => { setQuery(""); commands.current?.showModal(); }}>
-              Поиск <kbd>Ctrl K</kbd>
+            <button type="button" className={styles.toolbarButton} ref={search} onClick={() => { setQuery(""); commands.current?.showModal(); }}>
+              <span aria-hidden="true">⌕</span> Поиск <kbd>Ctrl K</kbd>
             </button>
-            {workspace.canEdit && <button type="button" className={styles.primary} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>}
+            {workspace.canEdit && <button type="button" className={styles.toolbarButton} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>}
           </div>
         </header>
         <section className={styles.content} id="workspace-content" tabIndex={-1}>
@@ -263,10 +284,12 @@ export function WorkspaceShell({ id }: { id: string }) {
                 <h2>План на день</h2>
                 <button type="button" aria-pressed={preferences.openOnly} onClick={() => updatePreferences({ openOnly: !preferences.openOnly })}>Только открытые</button>
               </div>
-              <TaskList key={String(preferences.openOnly)} view="today" workspaceId={id} canEdit={workspace.canEdit} openOnly={preferences.openOnly} />
+              <TaskList key={String(preferences.openOnly)} view="today" workspaceId={id} canEdit={workspace.canEdit} openOnly={preferences.openOnly}
+                detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
             </div>
           ) : current === "tasks" ? (
-            <TaskList key="all-tasks" view="all" workspaceId={id} canEdit={workspace.canEdit} />
+            <TaskList key="all-tasks" view="all" workspaceId={id} canEdit={workspace.canEdit}
+              detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
           ) : (

@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { WorkspaceApiError, workspaceErrorMessage } from "../../shared/workspace-api";
 import styles from "../../shared/record-list.module.css";
+import { IconAction } from "../../shared/icon-action";
 import { convertInboxItem, editInboxItem, getInboxItem, listInbox, type InboxItem } from "./api";
 
 export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
@@ -121,11 +122,11 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
             </div>
           </form>
         ) : canEdit && <div className={styles.actions}>
-          <button type="button" disabled={edit !== null} onClick={() => {
+          <IconAction icon="edit" label="Изменить" disabled={edit !== null} onClick={() => {
             setEditError("");
             setEdit({ item, body: item.body, conflict: false });
-          }}>Изменить</button>
-          <button type="button" disabled={converting !== null} onClick={() => convert(item)}>Создать задачу</button>
+          }} />
+          <IconAction icon="child" label="Создать задачу" disabled={converting !== null} onClick={() => convert(item)} />
         </div>}
         {conversion?.id === item.id && (conversion.error ? <p role="alert">{conversion.error}</p> :
           <p role="status">{conversion.archived

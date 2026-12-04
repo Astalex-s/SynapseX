@@ -11,6 +11,7 @@ test("signs in, opens a workspace, and revokes the browser session", async ({ pa
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
+  await page.getByRole("link", { name: "Войти", exact: true }).click();
   await page.getByLabel("Почта").fill(email);
   await page.getByLabel("Пароль").fill(password);
   await page.getByRole("button", { name: "Войти", exact: true }).click();

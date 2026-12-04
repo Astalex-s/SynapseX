@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("keeps the branded login usable in both themes and preserves the form on failure", async ({ page }) => {
   await page.route("**/api/v1/session", (route) => route.fulfill({ status: 401 }));
-  await page.goto("/");
+  await page.goto("/login");
   await expect(page.getByRole("heading", { name: "Вход в SynapseX" })).toBeVisible();
   await expect(page.locator('img[src="/synapsex-mark-large.webp"]')).toHaveJSProperty("naturalWidth", 480);
 

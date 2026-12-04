@@ -3,6 +3,49 @@ import { expect, test } from "@playwright/test";
 const workspace = "/workspace/example";
 const workspaceApi = "**/api/v1/workspaces/example";
 
+test("resizes both panes, collapses navigation and delays action tips", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Проверка панелей", role: "owner" } }));
+  await page.route("**/api/v1/workspaces/example/tasks/today?*", (route) => route.fulfill({
+    json: { items: [{
+      id: "task", workspace_id: "example", title: "Тестовая задача", description: "",
+      priority: "normal", status: "open", tags: [], version: 1,
+    }], next_cursor: null },
+  }));
+  await page.goto(workspace);
+  const sidebar = page.getByRole("separator", { name: "Ширина навигации" });
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "216");
+  const area = (await sidebar.boundingBox())!;
+  await page.mouse.move(area.x + area.width / 2, area.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width / 2 + 40, area.y + 120);
+  await page.mouse.up();
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "256");
+  await page.getByRole("button", { name: "Свернуть навигацию" }).click();
+  await expect(sidebar).toHaveCount(0);
+  await page.getByRole("button", { name: "Показать навигацию" }).click();
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "256");
+  await page.reload();
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "256");
+
+  const task = page.getByRole("button", { name: "Тестовая задача" });
+  await task.click();
+  const details = page.getByRole("complementary", { name: "Детали задачи" });
+  const divider = page.getByRole("separator", { name: "Ширина панели задачи" });
+  await divider.press("ArrowLeft");
+  await expect(divider).toHaveAttribute("aria-valuenow", "342");
+  const action = details.getByRole("button", { name: "Изменить задачу" });
+  await action.hover();
+  const tooltip = details.getByText("Изменить задачу", { exact: true });
+  await expect(tooltip).toBeHidden();
+  await expect(tooltip).toBeVisible({ timeout: 5000 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(divider).toBeHidden();
+  await expect(details).toBeVisible();
+  await details.getByRole("button", { name: "Закрыть детали задачи" }).click();
+  await expect(task).toBeFocused();
+});
+
 test("navigates the workspace with keyboard and touch layouts and keeps display preferences", async ({ page }) => {
   await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Рабочее пространство теста", role: "owner" } }));
   await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));

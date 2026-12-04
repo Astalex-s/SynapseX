@@ -1,10 +1,12 @@
 "use client";
 
 import type { components } from "@synapsex/api-client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { workspaceErrorMessage, json, write } from "../../shared/workspace-api";
 import styles from "../../shared/record-list.module.css";
 import { priorities, TaskEditor } from "./task-editor";
+import { PaneDivider } from "../../shared/pane-divider";
+import { IconAction } from "../../shared/icon-action";
 
 type Task = components["schemas"]["Task"];
 type TaskPage = components["schemas"]["TaskPage"];
@@ -28,9 +30,8 @@ function groupTask(task: Task, day: string) {
   return groups[2];
 }
 
-function TaskRow({ task, change, disabled, onSaved, selected, onSelect }: {
+function TaskDetails({ task, change, disabled, onSaved }: {
   task: Task; change: ((changes: TaskChange) => void) | null; disabled: boolean; onSaved: (task: Task) => void;
-  selected: boolean; onSelect?: (selected: boolean) => void;
 }) {
   const [date, setDate] = useState(task.due_date ?? "");
   const [scheduling, setScheduling] = useState(false);
@@ -41,12 +42,10 @@ function TaskRow({ task, change, disabled, onSaved, selected, onSelect }: {
     change?.({ status: task.status, due_date: date || null });
   }
 
-  return <li>
-    {onSelect && <label>
-      <input type="checkbox" checked={selected} disabled={disabled}
-        onChange={(event) => onSelect(event.target.checked)} /> Выбрать {task.title}
-    </label>}
-    <p>{task.title} {task.status === "completed" && <span>· Выполнена</span>}</p>
+  return <div className={styles.taskDetails}>
+    <h3>{task.title}</h3>
+    {task.status === "completed" && <p>Выполнена</p>}
+    {task.description && task.description !== task.source_text && <p>{task.description}</p>}
     <p>{priorities[task.priority]} приоритет{task.estimate_seconds != null && ` · ${task.estimate_seconds / 60} мин.`}</p>
     {task.due_date && <time dateTime={task.due_date}>{task.due_date}</time>}
     {task.start_date && <p>Начало: <time dateTime={task.start_date}>{task.start_date}</time></p>}
@@ -62,21 +61,23 @@ function TaskRow({ task, change, disabled, onSaved, selected, onSelect }: {
       onSaved(saved);
     }} />}
     {change && !editing && <div className={styles.actions}>
-      <button type="button" disabled={disabled} onClick={() => { setScheduling(false); setEditing(true); }}>Изменить задачу</button>
-      <button type="button" disabled={disabled} onClick={() => change({
+      <IconAction icon="edit" label="Изменить задачу" disabled={disabled} onClick={() => { setScheduling(false); setEditing(true); }} />
+      <IconAction icon={task.status === "open" ? "complete" : "reopen"} label={task.status === "open" ? "Завершить" : "Вернуть в работу"}
+        disabled={disabled} onClick={() => change({
         status: task.status === "open" ? "completed" : "open", due_date: task.due_date ?? null,
-      })}>{task.status === "open" ? "Завершить" : "Вернуть в работу"}</button>
-      <button type="button" disabled={disabled} aria-expanded={scheduling} onClick={() => setScheduling(!scheduling)}>Перенести</button>
+      })} />
+      <IconAction icon="date" label="Перенести" disabled={disabled} aria-expanded={scheduling} onClick={() => setScheduling(!scheduling)} />
     </div>}
     {scheduling && <form onSubmit={schedule} className={styles.actions}>
       <label>Срок <input type="date" disabled={disabled} value={date} onChange={(event) => setDate(event.target.value)} /></label>
       <button disabled={disabled}>Сохранить срок</button>
     </form>}
-  </li>;
+  </div>;
 }
 
-export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
+export function TaskList({ workspaceId, canEdit, openOnly = false, view, detailsWidth, onResize }: {
   workspaceId: string; canEdit: boolean; openOnly?: boolean; view: "today" | "all";
+  detailsWidth: number; onResize: (width: number, commit: boolean) => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [after, setAfter] = useState<string | null>(null);
@@ -92,6 +93,11 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
   const [archived, setArchived] = useState(false);
   const [selection, setSelection] = useState<string[]>([]);
   const [message, setMessage] = useState("");
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const focusMobileDetails = useCallback((pane: HTMLElement | null) => {
+    if (pane && matchMedia("(max-width: 1000px)").matches) pane.focus();
+  }, []);
+  const detail = tasks.find((task) => task.id === detailId);
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`;
   const params = new URLSearchParams(view === "today"
     ? { day, include_completed: String(!openOnly) }
@@ -99,6 +105,11 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
   if (priority) params.set("priority", priority);
   if (tag) params.set("tag", tag);
   const listUrl = `${url}${view === "today" ? "/today" : ""}?${params}`;
+
+  function closeDetails() {
+    if (detailId) document.getElementById(`task-trigger-${detailId}`)?.focus();
+    setDetailId(null);
+  }
 
   function reload() {
     setError("");
@@ -182,15 +193,35 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
   }
 
   function renderRows(items: Task[]) {
-    return <ul className={styles.items}>{items.map((task) => <TaskRow key={`${task.id}:${task.version}`}
-      task={task} disabled={busy || loading || (!selection.includes(task.id) && selection.length >= 50)}
-      change={canEdit && !archived && selection.length === 0 ? (values) => change(task, values) : null}
-      onSaved={applyUpdate} selected={selection.includes(task.id)} onSelect={canEdit && view === "all"
-        ? (selected) => setSelection((ids) => selected ? [...ids, task.id] : ids.filter((id) => id !== task.id))
-        : undefined} />)}</ul>;
+    return <ul className={`${styles.items} ${styles.taskRows}`}>{items.map((task) => <li key={task.id}
+      data-selected={task.id === detailId}>
+      {canEdit && !archived && view === "today" && <IconAction
+        icon={task.status === "open" ? "complete" : "reopen"}
+        label={task.status === "open" ? "Завершить" : "Вернуть в работу"}
+        disabled={busy || loading} onClick={() => change(task, {
+          status: task.status === "open" ? "completed" : "open", due_date: task.due_date ?? null,
+        })} />}
+      {canEdit && view === "all" && <input type="checkbox" aria-label={`Выбрать ${task.title}`}
+        checked={selection.includes(task.id)} disabled={busy || loading || (!selection.includes(task.id) && selection.length >= 50)}
+        onChange={(event) => {
+          const checked = event.target.checked;
+          setSelection((ids) => checked ? [...ids, task.id] : ids.filter((id) => id !== task.id));
+        }} />}
+      <button type="button" id={`task-trigger-${task.id}`} className={styles.taskTitle} aria-expanded={task.id === detailId}
+        aria-controls={task.id === detailId ? "task-inspector" : undefined} onClick={() => {
+          if (detailId === task.id) {
+            closeDetails();
+          } else {
+            setDetailId(task.id);
+          }
+        }}>{task.title}</button>
+      <span className={styles.taskMeta}>{task.status === "completed" ? "Выполнена" : task.due_date}</span>
+    </li>)}</ul>;
   }
 
-  return <>
+  return <div className={styles.taskLayout} data-details={Boolean(detail)}
+    style={{ "--details-width": `${detailsWidth}px` } as CSSProperties}>
+    <div className={styles.taskList}>
     {view === "all" && <div className={styles.actions}>
       <button type="button" aria-pressed={archived} disabled={busy || loading} onClick={() => {
         setArchived(!archived);
@@ -242,11 +273,11 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
     {selection.length > 0 && <div className={styles.actions} role="group" aria-label="Действия с выбранными задачами">
       <span>Выбрано: {selection.length}</span>
       {archived
-        ? <button type="button" disabled={busy || loading} onClick={() => bulk("restore")}>Восстановить выбранные</button>
+        ? <IconAction icon="restore" label="Восстановить выбранные" disabled={busy || loading} onClick={() => bulk("restore")} />
         : <>
-          <button type="button" disabled={busy || loading} onClick={() => bulk("complete")}>Завершить выбранные</button>
-          <button type="button" disabled={busy || loading} onClick={() => bulk("reopen")}>Вернуть выбранные в работу</button>
-          <button type="button" disabled={busy || loading} onClick={() => bulk("archive")}>Архивировать выбранные</button>
+          <IconAction icon="complete" label="Завершить выбранные" disabled={busy || loading} onClick={() => bulk("complete")} />
+          <IconAction icon="reopen" label="Вернуть выбранные в работу" disabled={busy || loading} onClick={() => bulk("reopen")} />
+          <IconAction icon="archive" label="Архивировать выбранные" disabled={busy || loading} onClick={() => bulk("archive")} />
         </>}
     </div>}
     {!loading && !error && tasks.length === 0 && <p>{view === "today" ? "На сегодня пока нет задач." :
@@ -259,5 +290,22 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
       </section>;
     })}
     {after && <button type="button" disabled={busy || loading} onClick={more}>Показать ещё</button>}
-  </>;
+    </div>
+    {detail && <>
+      <PaneDivider className={styles.detailDivider} label="Ширина панели задачи" width={detailsWidth}
+        minimum={270} maximum={500} direction={-1} onResize={onResize} />
+      <aside id="task-inspector" tabIndex={-1} ref={focusMobileDetails} className={styles.inspector}
+        aria-label="Детали задачи" onKeyDown={(event) => {
+        if (event.key === "Escape") closeDetails();
+      }}>
+        <div className={styles.inspectorTop}>
+          <span>Задача</span>
+          <IconAction icon="close" label="Закрыть детали задачи" onClick={closeDetails} />
+        </div>
+        <TaskDetails key={`${detail.id}:${detail.version}`} task={detail} disabled={busy || loading}
+          change={canEdit && !archived && selection.length === 0 ? (values) => change(detail, values) : null}
+          onSaved={applyUpdate} />
+      </aside>
+    </>}
+  </div>;
 }
