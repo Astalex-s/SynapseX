@@ -9,6 +9,10 @@ import { priorities, TaskEditor } from "./task-editor";
 type Task = components["schemas"]["Task"];
 type TaskPage = components["schemas"]["TaskPage"];
 type TaskChange = components["schemas"]["TaskChange"];
+type TaskBatch = components["schemas"]["TaskBatch"];
+type TaskBatchResult = components["schemas"]["TaskBatchResult"];
+type TaskAction = TaskBatch["action"];
+type Sort = NonNullable<import("@synapsex/api-client").operations["list_tasks"]["parameters"]["query"]>["sort"];
 type Priority = Task["priority"];
 const groups = ["Просрочено", "На сегодня", "Без срока"] as const;
 
@@ -24,8 +28,9 @@ function groupTask(task: Task, day: string) {
   return groups[2];
 }
 
-function TaskRow({ task, change, disabled, onSaved }: {
+function TaskRow({ task, change, disabled, onSaved, selected, onSelect }: {
   task: Task; change: ((changes: TaskChange) => void) | null; disabled: boolean; onSaved: (task: Task) => void;
+  selected: boolean; onSelect?: (selected: boolean) => void;
 }) {
   const [date, setDate] = useState(task.due_date ?? "");
   const [scheduling, setScheduling] = useState(false);
@@ -37,6 +42,10 @@ function TaskRow({ task, change, disabled, onSaved }: {
   }
 
   return <li>
+    {onSelect && <label>
+      <input type="checkbox" checked={selected} disabled={disabled}
+        onChange={(event) => onSelect(event.target.checked)} /> Выбрать {task.title}
+    </label>}
     <p>{task.title} {task.status === "completed" && <span>· Выполнена</span>}</p>
     <p>{priorities[task.priority]} приоритет{task.estimate_seconds != null && ` · ${task.estimate_seconds / 60} мин.`}</p>
     {task.due_date && <time dateTime={task.due_date}>{task.due_date}</time>}
@@ -66,8 +75,8 @@ function TaskRow({ task, change, disabled, onSaved }: {
   </li>;
 }
 
-export function Today({ workspaceId, canEdit, openOnly }: {
-  workspaceId: string; canEdit: boolean; openOnly: boolean;
+export function TaskList({ workspaceId, canEdit, openOnly = false, view }: {
+  workspaceId: string; canEdit: boolean; openOnly?: boolean; view: "today" | "all";
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [after, setAfter] = useState<string | null>(null);
@@ -79,13 +88,30 @@ export function Today({ workspaceId, canEdit, openOnly }: {
   const [priority, setPriority] = useState<Priority | "">("");
   const [tagInput, setTagInput] = useState("");
   const [tag, setTag] = useState("");
+  const [sort, setSort] = useState<Sort>("newest");
+  const [archived, setArchived] = useState(false);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [message, setMessage] = useState("");
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`;
-  const params = new URLSearchParams({ day, include_completed: String(!openOnly) });
+  const params = new URLSearchParams(view === "today"
+    ? { day, include_completed: String(!openOnly) }
+    : { sort: sort ?? "newest", archived: String(archived) });
   if (priority) params.set("priority", priority);
   if (tag) params.set("tag", tag);
-  const todayUrl = `${url}/today?${params}`;
+  const listUrl = `${url}${view === "today" ? "/today" : ""}?${params}`;
+
+  function reload() {
+    setError("");
+    setLoading(true);
+    setSelection([]);
+    setRefresh((value) => value + 1);
+  }
 
   function applyUpdate(updated: Task) {
+    if (view === "all") {
+      reload();
+      return;
+    }
     const belongsToToday = (!updated.due_date && !updated.start_date) ||
       Boolean(updated.due_date && updated.due_date <= day) ||
       Boolean(updated.start_date && updated.start_date <= day);
@@ -96,7 +122,7 @@ export function Today({ workspaceId, canEdit, openOnly }: {
 
   useEffect(() => {
     const request = new AbortController();
-    void json<TaskPage>(todayUrl, { signal: request.signal }).then((page) => {
+    void json<TaskPage>(listUrl, { signal: request.signal }).then((page) => {
       if (request.signal.aborted) return;
       setTasks(page.items);
       setAfter(page.next_cursor ?? null);
@@ -106,14 +132,14 @@ export function Today({ workspaceId, canEdit, openOnly }: {
       if (!request.signal.aborted) setLoading(false);
     });
     return () => request.abort();
-  }, [todayUrl, refresh]);
+  }, [listUrl, refresh]);
 
   async function more() {
     if (!after || busy) return;
     setBusy(true);
     setError("");
     try {
-      const page = await json<TaskPage>(`${todayUrl}&after=${encodeURIComponent(after)}`);
+      const page = await json<TaskPage>(`${listUrl}&after=${encodeURIComponent(after)}`);
       setTasks((list) => [...list, ...page.items]);
       setAfter(page.next_cursor ?? null);
     } catch (failure) {
@@ -137,12 +163,59 @@ export function Today({ workspaceId, canEdit, openOnly }: {
     }
   }
 
+  async function bulk(action: TaskAction) {
+    if (busy || loading || selection.length === 0) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const items = tasks.filter((task) => selection.includes(task.id))
+        .map(({ id, version }) => ({ id, version }));
+      const result = await write<TaskBatchResult>(`${url}/bulk`, { action, items }, "POST");
+      setMessage(`Обновлено задач: ${result.changed}.`);
+      reload();
+    } catch (failure) {
+      setError(workspaceErrorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function renderRows(items: Task[]) {
+    return <ul className={styles.items}>{items.map((task) => <TaskRow key={`${task.id}:${task.version}`}
+      task={task} disabled={busy || loading || (!selection.includes(task.id) && selection.length >= 50)}
+      change={canEdit && !archived && selection.length === 0 ? (values) => change(task, values) : null}
+      onSaved={applyUpdate} selected={selection.includes(task.id)} onSelect={canEdit && view === "all"
+        ? (selected) => setSelection((ids) => selected ? [...ids, task.id] : ids.filter((id) => id !== task.id))
+        : undefined} />)}</ul>;
+  }
+
   return <>
+    {view === "all" && <div className={styles.actions}>
+      <button type="button" aria-pressed={archived} disabled={busy || loading} onClick={() => {
+        setArchived(!archived);
+        setSelection([]);
+        setError("");
+        setMessage("");
+        setLoading(true);
+      }}>Архив</button>
+      <label>Сортировка <select value={sort} disabled={busy || loading} onChange={(event) => {
+        const value = event.target.value;
+        if (value !== "newest" && value !== "due" && value !== "title") return;
+        setSort(value);
+        setSelection([]);
+        setError("");
+        setLoading(true);
+      }}>
+        <option value="newest">Сначала новые</option><option value="due">По сроку</option><option value="title">По названию</option>
+      </select></label>
+    </div>}
     <form className={styles.actions} onSubmit={(event) => {
       event.preventDefault();
       const filter = tagInput.trim().toLowerCase();
       if (filter === tag) return;
       setError("");
+      setSelection([]);
       setLoading(true);
       setTag(filter);
     }}>
@@ -150,6 +223,7 @@ export function Today({ workspaceId, canEdit, openOnly }: {
         const value = event.target.value;
         if (value !== "" && value !== "low" && value !== "normal" && value !== "high") return;
         setError("");
+        setSelection([]);
         setLoading(true);
         setPriority(value);
       }}>
@@ -162,20 +236,26 @@ export function Today({ workspaceId, canEdit, openOnly }: {
     {loading && <p role="status">Загружаем задачи…</p>}
     {error && <>
       <p role="alert">{error}</p>
-      <button type="button" disabled={busy || loading} onClick={() => {
-        setError("");
-        setLoading(true);
-        setRefresh((value) => value + 1);
-      }}>Обновить список</button>
+      <button type="button" disabled={busy || loading} onClick={reload}>Обновить список</button>
     </>}
-    {!loading && !error && tasks.length === 0 && <p>На сегодня пока нет задач.</p>}
-    {groups.map((group) => {
+    {message && <p role="status">{message}</p>}
+    {selection.length > 0 && <div className={styles.actions} role="group" aria-label="Действия с выбранными задачами">
+      <span>Выбрано: {selection.length}</span>
+      {archived
+        ? <button type="button" disabled={busy || loading} onClick={() => bulk("restore")}>Восстановить выбранные</button>
+        : <>
+          <button type="button" disabled={busy || loading} onClick={() => bulk("complete")}>Завершить выбранные</button>
+          <button type="button" disabled={busy || loading} onClick={() => bulk("reopen")}>Вернуть выбранные в работу</button>
+          <button type="button" disabled={busy || loading} onClick={() => bulk("archive")}>Архивировать выбранные</button>
+        </>}
+    </div>}
+    {!loading && !error && tasks.length === 0 && <p>{view === "today" ? "На сегодня пока нет задач." :
+      archived ? "В архиве пока нет задач." : "Задачи не найдены."}</p>}
+    {view === "all" ? renderRows(tasks) : groups.map((group) => {
       const items = tasks.filter((task) => groupTask(task, day) === group);
       return items.length > 0 && <section key={group}>
         <h2>{group}</h2>
-        <ul className={styles.items}>{items.map((task) => <TaskRow key={`${task.id}:${task.version}`}
-          task={task} disabled={busy || loading} change={canEdit ? (values) => change(task, values) : null}
-          onSaved={applyUpdate} />)}</ul>
+        {renderRows(items)}
       </section>;
     })}
     {after && <button type="button" disabled={busy || loading} onClick={more}>Показать ещё</button>}

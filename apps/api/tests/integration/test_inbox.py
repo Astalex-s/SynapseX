@@ -341,6 +341,86 @@ def test_postgresql_inbox_contract() -> None:
             assert options.status_code == 200
             assert len(options.json()["items"]) == 1 and options.json()["next_cursor"]
 
+            first_task = left.get(task_url).json()
+            second_task = left.get(detail_url).json()
+            selection = [
+                {"id": item["id"], "version": item["version"]} for item in (first_task, second_task)
+            ]
+            bulk = f"{task_root}/bulk"
+            for sort in ("newest", "due", "title"):
+                page_one = left.get(task_root, params={"sort": sort, "limit": 1}).json()
+                page_two = left.get(
+                    task_root,
+                    params={
+                        "sort": sort,
+                        "limit": 1,
+                        "after": page_one["next_cursor"],
+                    },
+                ).json()
+                assert {page_one["items"][0]["id"], page_two["items"][0]["id"]} == {
+                    first_task["id"],
+                    second_task["id"],
+                }
+                assert page_two["next_cursor"] is None
+            due_first = left.get(task_root, params={"sort": "due", "limit": 1}).json()
+            assert due_first["items"][0]["id"] == first_task["id"]
+            stale_batch = left.post(
+                bulk,
+                headers=auth,
+                json={
+                    "action": "archive",
+                    "items": [selection[0], {**selection[1], "version": 1}],
+                },
+            )
+            assert stale_batch.status_code == 409
+            assert left.get(task_url).json() == first_task
+            foreign_batch = left.post(
+                bulk,
+                headers=auth,
+                json={
+                    "action": "archive",
+                    "items": [selection[0], {"id": foreign_task.json()["id"], "version": 1}],
+                },
+            )
+            assert foreign_batch.status_code == 404
+            assert left.get(detail_url).json() == second_task
+            assert left.post(
+                bulk, headers=auth, json={"action": "archive", "items": selection}
+            ).json() == {"changed": 2}
+            assert not left.get(task_root).json()["items"]
+            assert not left.get(
+                f"{task_root}/today",
+                params={
+                    "day": "2026-12-05",
+                    "include_completed": True,
+                },
+            ).json()["items"]
+            archived = left.get(task_root, params={"archived": True}).json()["items"]
+            source = left.post(conversion_url, headers=auth).json()
+            assert source["id"] == first_task["id"] and source["archived_at"]
+            selected = [{"id": item["id"], "version": item["version"]} for item in archived]
+            assert (
+                left.post(
+                    bulk, headers=auth, json={"action": "complete", "items": selected}
+                ).status_code
+                == 409
+            )
+            assert left.post(
+                bulk, headers=auth, json={"action": "restore", "items": selected}
+            ).json() == {"changed": 2}
+            restored = left.get(task_root).json()["items"]
+            assert {item["id"]: item["status"] for item in restored} == {
+                item["id"]: item["status"] for item in (first_task, second_task)
+            }
+            assert left.post(
+                bulk,
+                headers=auth,
+                json={
+                    "action": "reopen",
+                    "items": [{"id": item["id"], "version": item["version"]} for item in restored],
+                },
+            ).json() == {"changed": 1}
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships)

@@ -5,12 +5,13 @@ import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } fro
 import { BrandMark } from "../../brand-mark";
 import { createInboxItem, type InboxKind } from "../../../features/inbox/api";
 import { InboxList } from "../../../features/inbox/inbox-list";
-import { Today } from "../../../features/planning/today";
+import { TaskList } from "../../../features/planning/today";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import styles from "./workspace.module.css";
 
 const labels = {
   today: "Сегодня",
+  tasks: "Задачи",
   inbox: "Входящие",
   calendar: "Календарь",
   upcoming: "Предстоящие",
@@ -262,8 +263,10 @@ export function WorkspaceShell({ id }: { id: string }) {
                 <h2>План на день</h2>
                 <button type="button" aria-pressed={preferences.openOnly} onClick={() => updatePreferences({ openOnly: !preferences.openOnly })}>Только открытые</button>
               </div>
-              <Today key={String(preferences.openOnly)} workspaceId={id} canEdit={workspace.canEdit} openOnly={preferences.openOnly} />
+              <TaskList key={String(preferences.openOnly)} view="today" workspaceId={id} canEdit={workspace.canEdit} openOnly={preferences.openOnly} />
             </div>
+          ) : current === "tasks" ? (
+            <TaskList key="all-tasks" view="all" workspaceId={id} canEdit={workspace.canEdit} />
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
           ) : (

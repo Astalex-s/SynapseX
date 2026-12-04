@@ -80,6 +80,7 @@ tasks = Table(
     Column("status", Text, nullable=False),
     Column("due_date", Date),
     Column("start_date", Date),
+    Column("archived_at", DateTime(timezone=True)),
     Column("parent_id", Uuid),
     Column("version", BigInteger, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
@@ -108,6 +109,7 @@ tasks = Table(
     Index("ix_tasks_workspace_due", "workspace_id", "due_date", "id"),
     Index("ix_tasks_workspace_start", "workspace_id", "start_date", "id"),
     Index("ix_tasks_workspace_parent", "workspace_id", "parent_id"),
+    Index("ix_tasks_workspace_archive_created", "workspace_id", "archived_at", "created_at", "id"),
 )
 
 task_tags = Table(

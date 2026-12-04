@@ -15,7 +15,7 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
   const [converting, setConverting] = useState<string | null>(null);
-  const [conversion, setConversion] = useState<{ id: string; error?: string } | null>(null);
+  const [conversion, setConversion] = useState<{ id: string; error?: string; archived?: boolean } | null>(null);
 
   useEffect(() => {
     const request = new AbortController();
@@ -84,8 +84,8 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
     setConverting(item.id);
     setConversion(null);
     try {
-      await convertInboxItem(item);
-      setConversion({ id: item.id });
+      const task = await convertInboxItem(item);
+      setConversion({ id: item.id, archived: Boolean(task.archived_at) });
     } catch (error) {
       setConversion({ id: item.id, error: workspaceErrorMessage(error) });
     } finally {
@@ -128,7 +128,9 @@ export function InboxList({ workspaceId, canEdit }: { workspaceId: string; canEd
           <button type="button" disabled={converting !== null} onClick={() => convert(item)}>Создать задачу</button>
         </div>}
         {conversion?.id === item.id && (conversion.error ? <p role="alert">{conversion.error}</p> :
-          <p role="status">Задача доступна в разделе <a href="#today">Сегодня</a>.</p>)}
+          <p role="status">{conversion.archived
+            ? <>Задача находится в архиве раздела <a href="#tasks">Задачи</a>.</>
+            : <>Задача создана. <a href="#today">Сегодня</a> · <a href="#tasks">Все задачи</a></>}</p>)}
       </li>)}
     </ul>
     {cursor && <button type="button" disabled={loading} onClick={loadMore}>Показать ещё</button>}

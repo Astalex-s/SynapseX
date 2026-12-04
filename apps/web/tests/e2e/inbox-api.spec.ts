@@ -135,6 +135,29 @@ test("saves a quick entry, retains it after reload and lets a user resolve a sta
     await page.reload();
     await changedTask.getByText("Источник", { exact: true }).click();
     await expect(changedTask.getByRole("link", { name: source })).toHaveAttribute("href", source);
+    await page.goto(`/workspace/${workspace.id}#tasks`);
+    await expect(page.getByRole("heading", { name: "Задачи", exact: true })).toBeVisible();
+    await page.getByLabel("Сортировка").selectOption("due");
+    const firstTask = page.getByRole("listitem").filter({
+      has: page.getByRole("checkbox", { name: `Выбрать ${body} edited`, exact: true }),
+    });
+    const secondTask = page.getByRole("listitem").filter({
+      has: page.getByRole("checkbox", { name: `Выбрать ${newTitle}`, exact: true }),
+    });
+    await firstTask.getByRole("checkbox").check();
+    await secondTask.getByRole("checkbox").check();
+    await page.getByRole("button", { name: "Архивировать выбранные" }).click();
+    await expect(firstTask).toHaveCount(0);
+    await expect(secondTask).toHaveCount(0);
+    await page.getByRole("button", { name: "Архив", exact: true }).click();
+    await firstTask.getByRole("checkbox").check();
+    await secondTask.getByRole("checkbox").check();
+    await expect(secondTask.getByRole("button", { name: "Изменить задачу" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Восстановить выбранные" }).click();
+    await expect(secondTask).toHaveCount(0);
+    await page.getByRole("button", { name: "Архив", exact: true }).click();
+    await expect(firstTask).toContainText("Выполнена");
+    await expect(secondTask).toBeVisible();
   } finally {
     expect((await request.delete("/api/v1/session", { headers })).status()).toBe(204);
   }

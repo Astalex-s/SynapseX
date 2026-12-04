@@ -3,7 +3,19 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import Connection, Engine, RowMapping, and_, delete, func, or_, select, update
+from sqlalchemy import (
+    Connection,
+    Engine,
+    RowMapping,
+    and_,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 
 from synapsex.api_contract import UtcDateTime
@@ -13,6 +25,8 @@ from .schema import inbox_items, task_tags, tasks
 
 TaskStatus = Literal["open", "completed"]
 TaskPriority = Literal["low", "normal", "high"]
+TaskSort = Literal["newest", "due", "title"]
+TaskAction = Literal["archive", "restore", "complete", "reopen"]
 TaskTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
 
 
@@ -58,6 +72,7 @@ class Task(BaseModel):
     status: TaskStatus
     due_date: date | None
     start_date: date | None
+    archived_at: UtcDateTime | None
     parent_id: UUID | None
     parent_title: str | None
     tags: list[str]
@@ -73,6 +88,33 @@ class TaskPage(BaseModel):
 
 class TaskNotFound(Exception):
     pass
+
+
+class ArchivedTask(Exception):
+    pass
+
+
+class InvalidTaskCursor(Exception):
+    pass
+
+
+class TaskSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    version: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+
+class TaskBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: TaskAction
+    items: list[TaskSelection] = Field(min_length=1, max_length=50)
+
+    @field_validator("items")
+    @classmethod
+    def unique_items(cls, items: list[TaskSelection]) -> list[TaskSelection]:
+        if len({item.id for item in items}) != len(items):
+            raise ValueError("Повторяющиеся задачи в выборе")
+        return items
 
 
 class InvalidTaskParent(Exception):
@@ -242,6 +284,7 @@ class TaskService:
     ) -> TaskPage:
         query = task_rows.where(
             tasks.c.workspace_id == scope,
+            tasks.c.archived_at.is_(None),
             or_(
                 tasks.c.due_date <= day,
                 tasks.c.start_date <= day,
@@ -270,6 +313,96 @@ class TaskService:
             items=[read_task(row) for row in rows[:limit]],
             next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
         )
+
+    def list_all(
+        self,
+        scope: UUID,
+        archived: bool,
+        sort: TaskSort,
+        after: UUID | None,
+        limit: int,
+        priority: TaskPriority | None,
+        tag: str | None,
+    ) -> TaskPage:
+        group = tasks.c.archived_at.is_not(None) if archived else tasks.c.archived_at.is_(None)
+        conditions = (tasks.c.workspace_id == scope, group)
+        query = task_rows.where(*conditions)
+        if priority is not None:
+            query = query.where(tasks.c.priority == priority)
+        if tag is not None:
+            query = query.where(
+                select(task_tags.c.task_id)
+                .where(
+                    task_tags.c.workspace_id == scope,
+                    task_tags.c.task_id == tasks.c.id,
+                    task_tags.c.tag == tag.lower(),
+                )
+                .exists()
+            )
+
+        sort_column = {
+            "newest": tasks.c.created_at,
+            "due": func.coalesce(tasks.c.due_date, literal(date.max)),
+            "title": func.lower(tasks.c.title),
+        }[sort]
+        with self.engine.connect() as connection:
+            if after is not None:
+                # The cursor anchor is accepted only from the same workspace and archive view.
+                anchor = connection.execute(
+                    select(sort_column).select_from(tasks).where(*conditions, tasks.c.id == after)
+                ).scalar_one_or_none()
+                if anchor is None:
+                    raise InvalidTaskCursor
+                position = tuple_(sort_column, tasks.c.id)
+                cursor = tuple_(literal(anchor), literal(after))
+                query = query.where(position < cursor if sort == "newest" else position > cursor)
+            ordering = (
+                (sort_column.desc(), tasks.c.id.desc())
+                if sort == "newest"
+                else (sort_column, tasks.c.id)
+            )
+            rows = connection.execute(query.order_by(*ordering).limit(limit + 1)).mappings().all()
+        return TaskPage(
+            items=[read_task(row) for row in rows[:limit]],
+            next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+        )
+
+    def bulk(self, scope: UUID, batch: TaskBatch) -> int:
+        expected = {item.id: item.version for item in batch.items}
+        now = datetime.now(UTC)
+        with self.engine.begin() as connection:
+            # Lock rows in one order so overlapping batches cannot deadlock on task locks.
+            rows = connection.execute(
+                select(tasks.c.id, tasks.c.version, tasks.c.status, tasks.c.archived_at)
+                .where(tasks.c.workspace_id == scope, tasks.c.id.in_(expected))
+                .order_by(tasks.c.id)
+                .with_for_update()
+            ).all()
+            if len(rows) != len(expected):
+                raise TaskNotFound
+            if any(row.version != expected[row.id] for row in rows):
+                raise VersionConflict
+            if batch.action in {"complete", "reopen"}:
+                if any(row.archived_at is not None for row in rows):
+                    raise ArchivedTask
+                status = "completed" if batch.action == "complete" else "open"
+                changes: dict[str, object] = {"status": status}
+                ids = [row.id for row in rows if row.status != status]
+            else:
+                archiving = batch.action == "archive"
+                changes = {"archived_at": now if archiving else None}
+                ids = [row.id for row in rows if (row.archived_at is None) == archiving]
+            if ids:
+                connection.execute(
+                    update(tasks)
+                    .where(tasks.c.workspace_id == scope, tasks.c.id.in_(ids))
+                    .values(
+                        **changes,
+                        version=tasks.c.version + 1,
+                        updated_at=func.greatest(tasks.c.updated_at, now),
+                    )
+                )
+        return len(ids)
 
     def change(
         self,
@@ -300,10 +433,7 @@ class TaskService:
             row = (
                 connection.execute(
                     update(tasks)
-                    .where(
-                        *conditions,
-                        tasks.c.version == version,
-                    )
+                    .where(*conditions, tasks.c.version == version, tasks.c.archived_at.is_(None))
                     .values(
                         **changes,
                         version=tasks.c.version + 1,
@@ -331,9 +461,11 @@ class TaskService:
                             ],
                         )
                 return load_task(connection, scope, task_id)
-            if (
-                connection.execute(select(tasks.c.id).where(*conditions)).scalar_one_or_none()
-                is None
-            ):
+            current = connection.execute(
+                select(tasks.c.archived_at).where(*conditions)
+            ).one_or_none()
+            if current is None:
                 raise TaskNotFound
+            if current.archived_at is not None:
+                raise ArchivedTask
             raise VersionConflict

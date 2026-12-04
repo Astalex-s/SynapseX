@@ -29,8 +29,11 @@ from .inbox import (
     validate_link,
 )
 from .tasks import (
+    ArchivedTask,
+    InvalidTaskCursor,
     InvalidTaskParent,
     Task,
+    TaskBatch,
     TaskDetails,
     TaskHierarchyCycle,
     TaskNotFound,
@@ -38,6 +41,7 @@ from .tasks import (
     TaskPage,
     TaskPriority,
     TaskService,
+    TaskSort,
     TaskStatus,
 )
 
@@ -239,6 +243,14 @@ class TaskChange(BaseModel):
     due_date: date | None
 
 
+class TaskBatchResult(BaseModel):
+    changed: int
+
+
+def archived_task_problem() -> ApiProblem:
+    return ApiProblem(409, "task_archived", "Восстановите задачу перед редактированием")
+
+
 def task_router(
     identity: IdentityService | None, tasks: TaskService | None, origin: str
 ) -> APIRouter:
@@ -302,6 +314,47 @@ def task_router(
         response.headers["Cache-Control"] = "no-store"
         return service().options(workspace_id, after, limit)
 
+    @router.get("/tasks", operation_id="list_tasks", responses=problem_responses(400))
+    def list_tasks(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        archived: bool = False,
+        sort: TaskSort = "newest",
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+        priority: TaskPriority | None = None,
+        tag: TagFilter = None,
+    ) -> TaskPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().list_all(workspace_id, archived, sort, after, limit, priority, tag)
+        except InvalidTaskCursor as error:
+            raise ApiProblem(400, "invalid_task_cursor", "Обновите список задач") from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    @router.post("/tasks/bulk", operation_id="bulk_update_tasks", responses=problem_responses(409))
+    def bulk_tasks(
+        workspace_id: UUID,
+        payload: TaskBatch,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> TaskBatchResult:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            changed = service().bulk(workspace_id, payload)
+        except TaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Одна из задач недоступна") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Одна из задач уже изменилась") from error
+        except ArchivedTask as error:
+            raise archived_task_problem() from error
+        response.headers["Cache-Control"] = "no-store"
+        return TaskBatchResult(changed=changed)
+
     @router.get(
         "/tasks/{task_id}", operation_id="get_task", responses={200: {"headers": VERSION_HEADERS}}
     )
@@ -348,6 +401,8 @@ def task_router(
             ) from error
         except TaskHierarchyCycle as error:
             raise ApiProblem(422, "task_hierarchy_cycle", "Связь создаёт цикл в задачах") from error
+        except ArchivedTask as error:
+            raise archived_task_problem() from error
 
     @router.patch(
         "/tasks/{task_id}",
@@ -380,5 +435,7 @@ def task_router(
             raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
         except VersionConflict as error:
             raise ApiProblem(409, "version_conflict", "Задача уже изменилась") from error
+        except ArchivedTask as error:
+            raise archived_task_problem() from error
 
     return router
