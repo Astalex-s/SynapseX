@@ -66,14 +66,6 @@
   font-weight: 750;
   text-decoration: none;
 }
-.brand span {
-  display: grid;
-  place-items: center;
-  inline-size: 32px;
-  block-size: 32px;
-  border: 1px solid #bbd9ff;
-  border-radius: 50%;
-}
 .navigation { display: grid; gap: 4px; }
 .navigation a {
   display: flex;

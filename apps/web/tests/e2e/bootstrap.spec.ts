@@ -5,6 +5,7 @@ test("opens the web entry and reaches FastAPI through the same origin", async ({
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "SynapseX" })).toBeVisible();
+  await expect(page.locator('img[src="/synapsex-mark.webp"]')).toHaveJSProperty("naturalWidth", 160);
   await expect(page.locator("html")).toHaveAttribute("lang", "ru");
   for (const width of [320, 2560]) {
     await page.setViewportSize({ width, height: 768 });

@@ -46,7 +46,7 @@ test("shows access denial and keeps only the public fallback in the offline cach
   expect(manifest.ok()).toBe(true);
   const metadata = await manifest.json();
   expect(metadata.display).toBe("standalone");
-  for (const name of ["/synapsex-192.png", "/synapsex-512.png"]) {
+  for (const name of ["/synapsex-192.png", "/synapsex-512.png", "/synapsex-favicon-light.png", "/synapsex-favicon-dark.png"]) {
     expect((await request.get(name)).ok()).toBe(true);
   }
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));

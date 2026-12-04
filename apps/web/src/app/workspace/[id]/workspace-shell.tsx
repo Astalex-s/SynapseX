@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { BrandMark } from "../../brand-mark";
 import styles from "./workspace.module.css";
 
 const labels = {
@@ -191,7 +192,7 @@ export function WorkspaceShell({ id }: { id: string }) {
         document.getElementById("workspace-content")?.focus();
       }}>К содержимому</a>
       <aside className={styles.sidebar}>
-        <Link href="/login" className={styles.brand}><span aria-hidden="true">◇</span> SynapseX</Link>
+        <Link href="/login" className={styles.brand}><BrandMark size={36} /> SynapseX</Link>
         <nav className={styles.navigation} aria-label="Разделы">
           {favorites.length > 0 && <div className={styles.group} role="group" aria-label="Избранное">{renderLinks(favorites)}</div>}
           {renderLinks(regular)}
