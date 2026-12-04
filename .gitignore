@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 /docs/
+/synapsex-logo.png
 node_modules/
 .next/
 .next-e2e/
