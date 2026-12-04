@@ -14,6 +14,12 @@ test("opens the web entry and reaches FastAPI through the same origin", async ({
       width,
     );
   }
+  const firstScreen = await page.getByRole("navigation").locator("../..").boundingBox();
+  expect(firstScreen).toMatchObject({ x: 0, y: 0, width: 2560 });
+  const features = await page.locator("#features").boundingBox();
+  expect(features?.y).toBeGreaterThanOrEqual(768);
+  await expect(page.locator('img[src="/planning-hero.webp"]')).toBeInViewport({ ratio: 1 });
+
   const health = await page.evaluate(async () => {
     const response = await fetch("/api/v1/health");
     return { status: response.status, body: await response.json() };
