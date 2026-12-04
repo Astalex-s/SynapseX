@@ -187,7 +187,7 @@ export function WorkspaceShell({ id }: { id: string }) {
     return (
       <main>
         <p role="status">{messages[workspace.kind]}</p>
-        {workspace.kind !== "loading" && <Link href="/login">К выбору пространства</Link>}
+        {workspace.kind !== "loading" && <Link href="/">К выбору пространства</Link>}
         {(workspace.kind === "offline" || workspace.kind === "error") && (
           <button type="button" onClick={() => { setWorkspace({ kind: "loading" }); setAttempt(attempt + 1); }}>
             Повторить
@@ -219,7 +219,7 @@ export function WorkspaceShell({ id }: { id: string }) {
         document.getElementById("workspace-content")?.focus();
       }}>К содержимому</a>
       <aside className={styles.sidebar}>
-        <Link href="/login" className={styles.brand}><BrandMark size={36} /> SynapseX</Link>
+        <Link href="/" className={styles.brand}><BrandMark size={36} /> SynapseX</Link>
         <nav className={styles.navigation} aria-label="Разделы">
           {favorites.length > 0 && <div className={styles.group} role="group" aria-label="Избранное">{renderLinks(favorites)}</div>}
           {renderLinks(regular)}
@@ -231,7 +231,7 @@ export function WorkspaceShell({ id }: { id: string }) {
             <button type="button" className={styles.sidebarToggle} onClick={() => updatePreferences({ collapsed: !preferences.collapsed })} aria-expanded={!preferences.collapsed}>
               Разделы
             </button>
-            <Link href="/login">{workspace.name}</Link>
+            <Link href="/">{workspace.name}</Link>
           </div>
           <div className={styles.actions}>
             <button type="button" ref={search} onClick={() => { setQuery(""); commands.current?.showModal(); }}>

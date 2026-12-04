@@ -23,12 +23,3 @@ h1 {
   font-size: clamp(2rem, 7vw, 3.75rem);
   letter-spacing: -0.07em;
 }
-
-.brand-intro {
-  display: grid;
-  justify-items: center;
-  gap: .75rem;
-  text-align: center;
-}
-
-.brand-intro a { color: inherit; }
