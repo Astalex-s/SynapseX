@@ -1,0 +1,279 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import styles from "./workspace.module.css";
+
+const labels = {
+  today: "Сегодня",
+  inbox: "Входящие",
+  calendar: "Календарь",
+  upcoming: "Предстоящие",
+  projects: "Проекты",
+  clients: "Заказчики",
+  knowledge: "База знаний",
+  ai: "AI-студия",
+  automation: "Автоматизации",
+  finance: "Финансы",
+  analytics: "Аналитика",
+  settings: "Настройки",
+};
+type Section = keyof typeof labels;
+type Preferences = {
+  dark: boolean;
+  collapsed: boolean;
+  openOnly: boolean;
+  favorites: Section[];
+  hidden: Section[];
+};
+type WorkspaceState =
+  | { kind: "loading" }
+  | { kind: "ready"; name: string }
+  | { kind: "signed-out" | "denied" | "offline" | "error" };
+
+const sections = Object.keys(labels) as Section[];
+const customSections = sections.filter((section) => section !== "settings");
+const mobileSections: Section[] = ["today", "projects", "ai"];
+const defaults: Preferences = { dark: false, collapsed: false, openOnly: false, favorites: [], hidden: [] };
+const preferenceEvent = "synapsex:preferences";
+
+function isSection(value: string): value is Section {
+  return Object.hasOwn(labels, value);
+}
+
+function subscribeHash(update: () => void) {
+  window.addEventListener("hashchange", update);
+  return () => window.removeEventListener("hashchange", update);
+}
+
+function subscribePreferences(update: () => void) {
+  window.addEventListener("storage", update);
+  window.addEventListener(preferenceEvent, update);
+  return () => {
+    window.removeEventListener("storage", update);
+    window.removeEventListener(preferenceEvent, update);
+  };
+}
+
+function readPreferences(key: string) {
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+
+function parsePreferences(value: string): Preferences {
+  if (!value) return defaults;
+  try {
+    const saved: Partial<Preferences> = JSON.parse(value);
+    return {
+      dark: saved.dark === true,
+      collapsed: saved.collapsed === true,
+      openOnly: saved.openOnly === true,
+      favorites: customSections.filter((section) => saved.favorites?.includes(section)),
+      hidden: customSections.filter((section) => saved.hidden?.includes(section)),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function WorkspaceShell({ id }: { id: string }) {
+  const [workspace, setWorkspace] = useState<WorkspaceState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState("");
+  const [inboxDraft, setInboxDraft] = useState("");
+  const [notice, setNotice] = useState("");
+  const [temporaryPreferences, setTemporaryPreferences] = useState<Preferences | null>(null);
+  const commands = useRef<HTMLDialogElement>(null);
+  const quickCreate = useRef<HTMLDialogElement>(null);
+  const more = useRef<HTMLDialogElement>(null);
+  const search = useRef<HTMLButtonElement>(null);
+  const preferenceKey = `synapsex:workspace-ui:${id}`;
+  const stored = useSyncExternalStore(subscribePreferences, () => readPreferences(preferenceKey), () => "");
+  const preferences = temporaryPreferences ?? parsePreferences(stored);
+  const hash = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
+  const current = isSection(hash) ? hash : "today";
+
+  useEffect(() => {
+    const request = new AbortController();
+    void fetch(`/api/v1/workspaces/${encodeURIComponent(id)}`, {
+      cache: "no-store",
+      signal: request.signal,
+      redirect: "error",
+    }).then(async (response) => {
+      if (response.status === 401) return setWorkspace({ kind: "signed-out" });
+      if (response.status === 404) return setWorkspace({ kind: "denied" });
+      if (!response.ok) return setWorkspace({ kind: "error" });
+      const { name }: { name: string } = await response.json();
+      if (!request.signal.aborted) setWorkspace({ kind: "ready", name });
+    }).catch(() => {
+      if (!request.signal.aborted) setWorkspace({ kind: navigator.onLine ? "error" : "offline" });
+    });
+    return () => request.abort();
+  }, [id, attempt]);
+
+  useEffect(() => {
+    function openCommands(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      if (document.querySelector("dialog[open]") || !commands.current) return;
+      event.preventDefault();
+      setQuery("");
+      commands.current.showModal();
+    }
+    window.addEventListener("keydown", openCommands);
+    return () => window.removeEventListener("keydown", openCommands);
+  }, []);
+
+  function updatePreferences(changes: Partial<Preferences>) {
+    const next = { ...preferences, ...changes };
+    try {
+      // Only presentation preferences are persisted in the browser.
+      localStorage.setItem(preferenceKey, JSON.stringify(next));
+      window.dispatchEvent(new Event(preferenceEvent));
+    } catch {
+      setTemporaryPreferences(next);
+    }
+  }
+
+  function togglePreference(key: "favorites" | "hidden", section: Section) {
+    const items = preferences[key];
+    updatePreferences({ [key]: items.includes(section) ? items.filter((item) => item !== section) : [...items, section] });
+  }
+
+  function saveDraft(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft.trim()) return;
+    setInboxDraft(draft.trim());
+    setNotice("Черновик готов в этой вкладке.");
+    quickCreate.current?.close();
+    window.location.hash = "inbox";
+  }
+
+  if (workspace.kind !== "ready") {
+    const messages = {
+      loading: "Проверяем доступ…",
+      "signed-out": "Войдите, чтобы открыть рабочее пространство.",
+      denied: "Рабочее пространство недоступно.",
+      offline: "Нет подключения к сети.",
+      error: "Не удалось открыть рабочее пространство.",
+    };
+    return (
+      <main>
+        <p role="status">{messages[workspace.kind]}</p>
+        {workspace.kind !== "loading" && <Link href="/login">К выбору пространства</Link>}
+        {(workspace.kind === "offline" || workspace.kind === "error") && (
+          <button type="button" onClick={() => { setWorkspace({ kind: "loading" }); setAttempt(attempt + 1); }}>
+            Повторить
+          </button>
+        )}
+      </main>
+    );
+  }
+
+  const visible = sections.filter((section) => !preferences.hidden.includes(section));
+  const favorites = visible.filter((section) => preferences.favorites.includes(section));
+  const regular = visible.filter((section) => !preferences.favorites.includes(section));
+  const matches = visible.filter((section) =>
+    labels[section].toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")),
+  );
+
+  function renderLinks(items: Section[]) {
+    return items.map((section) => (
+      <a key={section} href={`#${section}`} aria-current={section === current ? "page" : undefined} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>
+        {labels[section]}
+      </a>
+    ));
+  }
+
+  return (
+    <div className={styles.shell} data-theme={preferences.dark ? "dark" : "light"} data-collapsed={preferences.collapsed}>
+      <a className={styles.skip} href="#workspace-content" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById("workspace-content")?.focus();
+      }}>К содержимому</a>
+      <aside className={styles.sidebar}>
+        <Link href="/login" className={styles.brand}><span aria-hidden="true">◇</span> SynapseX</Link>
+        <nav className={styles.navigation} aria-label="Разделы">
+          {favorites.length > 0 && <div className={styles.group} role="group" aria-label="Избранное">{renderLinks(favorites)}</div>}
+          {renderLinks(regular)}
+        </nav>
+      </aside>
+      <main className={styles.main}>
+        <header className={styles.header}>
+          <div className={styles.actions}>
+            <button type="button" className={styles.sidebarToggle} onClick={() => updatePreferences({ collapsed: !preferences.collapsed })} aria-expanded={!preferences.collapsed}>
+              Разделы
+            </button>
+            <Link href="/login">{workspace.name}</Link>
+          </div>
+          <div className={styles.actions}>
+            <button type="button" ref={search} onClick={() => { setQuery(""); commands.current?.showModal(); }}>
+              Поиск <kbd>Ctrl K</kbd>
+            </button>
+            <button type="button" className={styles.primary} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>
+          </div>
+        </header>
+        <section className={styles.content} id="workspace-content" tabIndex={-1}>
+          {current === "today" && <time className={styles.muted} suppressHydrationWarning>{new Intl.DateTimeFormat("ru", { dateStyle: "full" }).format(new Date())}</time>}
+          <h1>{labels[current]}</h1>
+          {current === "settings" ? (
+            <>
+              <button type="button" aria-pressed={preferences.dark} onClick={() => updatePreferences({ dark: !preferences.dark })}>Тёмная тема</button>
+              <fieldset>
+                <legend>Разделы</legend>
+                {customSections.map((section) => (
+                  <div className={styles.row} key={section}>
+                    <span>{labels[section]}</span>
+                    <label><input type="checkbox" checked={!preferences.hidden.includes(section)} onChange={() => togglePreference("hidden", section)} /> Показывать {labels[section]}</label>
+                    <label><input type="checkbox" checked={preferences.favorites.includes(section)} onChange={() => togglePreference("favorites", section)} /> В избранном {labels[section]}</label>
+                  </div>
+                ))}
+              </fieldset>
+            </>
+          ) : current === "today" ? (
+            <div className={styles.sheet}>
+              <div className={styles.row}>
+                <h2>План на день</h2>
+                <button type="button" aria-pressed={preferences.openOnly} onClick={() => updatePreferences({ openOnly: !preferences.openOnly })}>Только открытые</button>
+              </div>
+              <p>{preferences.openOnly ? "Открытых задач пока нет." : "На сегодня пока нет задач."}</p>
+            </div>
+          ) : current === "inbox" ? (
+            inboxDraft ? <div className={styles.sheet}><h2>Черновик</h2><p>{inboxDraft}</p></div> : <p>Во входящих пока пусто.</p>
+          ) : (
+            <p className={styles.muted}>Раздел пока недоступен.</p>
+          )}
+          {notice && <p role="status">{notice}</p>}
+        </section>
+      </main>
+      <nav className={`${styles.navigation} ${styles.mobile}`} aria-label="Разделы на телефоне">
+        {renderLinks(mobileSections.filter((section) => visible.includes(section)))}
+        <button type="button" onClick={() => more.current?.showModal()}>Ещё</button>
+      </nav>
+      <dialog ref={more} aria-labelledby="workspace-more">
+        <h2 id="workspace-more">Разделы</h2>
+        <nav className={styles.navigation}>{renderLinks(visible)}</nav>
+        <form method="dialog"><button>Закрыть</button></form>
+      </dialog>
+      <dialog ref={commands} aria-labelledby="workspace-commands" onClose={() => search.current?.focus()}>
+        <h2 id="workspace-commands">Перейти к разделу</h2>
+        <label>Название раздела <input type="search" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <nav className={styles.navigation} aria-label="Результаты поиска">
+          {renderLinks(matches)}
+          {matches.length === 0 && <p role="status">Раздел не найден.</p>}
+        </nav>
+        <form method="dialog"><button>Закрыть</button></form>
+      </dialog>
+      <dialog ref={quickCreate} aria-labelledby="workspace-quick-create">
+        <h2 id="workspace-quick-create">Черновик во входящие</h2>
+        <p className={styles.muted}>Черновик доступен до закрытия или обновления вкладки.</p>
+        <form onSubmit={saveDraft}>
+          <label>Текст <textarea required autoFocus value={draft} maxLength={500} onChange={(event) => setDraft(event.target.value)} /></label>
+          <div className={styles.actions}>
+            <button className={styles.primary}>Готово</button>
+            <button type="button" onClick={() => quickCreate.current?.close()}>Отмена</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+  );
+}

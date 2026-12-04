@@ -1,0 +1,66 @@
+import { expect, test } from "@playwright/test";
+
+const workspace = "/workspace/example";
+const workspaceApi = "**/api/v1/workspaces/example";
+
+test("navigates the workspace with keyboard and touch layouts and keeps display preferences", async ({ page }) => {
+  await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Рабочее пространство теста" } }));
+  await page.goto(workspace);
+  const title = page.getByRole("heading", { level: 1 });
+  await expect(title).toHaveText("Сегодня");
+  for (const width of [320, 390, 768, 1024, 1440, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await page.getByRole("button", { name: "Только открытые" }).click();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Только открытые" })).toHaveAttribute("aria-pressed", "true");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.keyboard.press("Control+k");
+  await page.getByRole("searchbox").fill("Настройки");
+  await page.getByRole("dialog").getByRole("link", { name: "Настройки" }).click();
+  await expect(title).toHaveText("Настройки");
+  await page.getByRole("button", { name: "Тёмная тема" }).click();
+  await page.getByRole("checkbox", { name: "Показывать Финансы" }).uncheck();
+  await page.getByRole("checkbox", { name: "В избранном Календарь" }).check();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Тёмная тема" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("checkbox", { name: "Показывать Финансы" })).not.toBeChecked();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("group", { name: "Избранное" }).getByRole("link", { name: "Календарь" })).toBeVisible();
+  await page.getByRole("button", { name: "+ Добавить" }).click();
+  await page.getByRole("textbox", { name: "Текст" }).fill("Синтетический черновик");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "+ Добавить" }).click();
+  await expect(page.getByRole("textbox", { name: "Текст" })).toHaveValue("Синтетический черновик");
+  await page.getByRole("button", { name: "Готово" }).click();
+  await expect(title).toHaveText("Входящие");
+  await expect(page.getByRole("paragraph").filter({ hasText: "Синтетический черновик" })).toBeVisible();
+});
+
+test("shows access denial and keeps only the public fallback in the offline cache", async ({ page, context, request }) => {
+  await page.route(workspaceApi, (route) => route.fulfill({ status: 404 }));
+  await page.goto(workspace);
+  await expect(page.getByText("Рабочее пространство недоступно.")).toBeVisible();
+  const manifest = await request.get("/manifest.webmanifest");
+  expect(manifest.ok()).toBe(true);
+  const metadata = await manifest.json();
+  expect(metadata.display).toBe("standalone");
+  for (const name of ["/synapsex-192.png", "/synapsex-512.png"]) {
+    expect((await request.get(name)).ok()).toBe(true);
+  }
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  const cdp = await context.newCDPSession(page);
+  const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+  expect(installabilityErrors).toEqual([]);
+  await cdp.detach();
+  const cached = await page.evaluate(async () => {
+    const cache = await caches.open("synapsex-offline-v1");
+    return (await cache.keys()).map((entry) => new URL(entry.url).pathname);
+  });
+  expect(cached).toEqual(["/offline.html"]);
+  await context.setOffline(true);
+  await page.goto(workspace);
+  await expect(page.getByRole("heading", { name: "Нет подключения" })).toBeVisible();
+});

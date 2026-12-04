@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 type Session = { email: string; csrf_token: string };
@@ -125,7 +126,12 @@ export default function Login() {
               setHasMore(next.length === 100);
             })}>Показать ещё</button>
           )}
-          {selected && <h2>{selected.name}</h2>}
+          {selected && (
+            <section>
+              <h2>{selected.name}</h2>
+              <Link href={`/workspace/${selected.id}`}>Открыть рабочее пространство</Link>
+            </section>
+          )}
         </section>
       ) : (
         <form onSubmit={login}>

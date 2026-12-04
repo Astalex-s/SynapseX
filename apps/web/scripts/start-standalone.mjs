@@ -12,4 +12,5 @@ cpSync(
 );
 
 process.env.HOSTNAME ??= "127.0.0.1";
+cpSync(new URL("../public/", import.meta.url), new URL("public/", serverDirectory), { recursive: true });
 await import(new URL("server.js", serverDirectory).href);

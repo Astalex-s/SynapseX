@@ -16,6 +16,9 @@ test("signs in, opens a workspace, and revokes the browser session", async ({ pa
   await page.getByRole("button", { name: "Войти", exact: true }).click();
   await page.getByRole("button", { name: workspace, exact: true }).click();
   await expect(page.getByRole("heading", { name: workspace })).toBeVisible();
+  await page.getByRole("link", { name: "Открыть рабочее пространство" }).click();
+  await expect(page.getByRole("heading", { name: "Сегодня" })).toBeVisible();
+  await page.getByRole("link", { name: workspace, exact: true }).click();
   await page.getByRole("button", { name: "Выйти", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Вход в SynapseX" })).toBeVisible();
   await page.reload();
