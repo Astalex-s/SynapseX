@@ -6,9 +6,14 @@
 .editor { display: grid; gap: 8px; max-inline-size: 40rem; }
 .editor label { display: grid; gap: 4px; }
 .editor input, .editor select { box-sizing: border-box; inline-size: 100%; min-block-size: 44px; padding: 8px; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); }
-.taskLayout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+.taskLayout {
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-block-size: 0;
+}
 .taskLayout[data-details="true"] { grid-template-columns: minmax(0, 1fr) 12px min(var(--details-width, 330px), 44%); }
-.taskList { min-inline-size: 0; padding-block-start: 7px; }
+.taskList { min-inline-size: 0; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; padding: 7px 4px 12px; }
 .taskList > form { margin-block: 0 12px; }
 .taskList > form label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .taskList > form input, .taskList > form select, .taskList > form button {
@@ -29,14 +34,24 @@
 .detailDivider { position: relative; min-block-size: 100%; cursor: col-resize; touch-action: none; }
 .detailDivider::before { content: ""; position: absolute; inset: 0 5px; border-inline-end: 1px solid var(--rule); }
 .detailDivider:hover::before, .detailDivider[data-dragging="true"]::before { border-inline-end: 2px solid var(--accent); }
-.inspector { min-inline-size: 0; padding: 12px 14px 20px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; }
+.inspector {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
 .inspectorTop { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: .8rem; }
-.taskDetails { overflow-wrap: anywhere; }
+.taskDetails { overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding-inline: 3px; }
 .taskDetails h3 { margin-block: 8px 12px; font-size: 1.1rem; }
+.taskDetails p { white-space: pre-wrap; }
 @media (max-width: 1000px) {
   .taskLayout[data-details="true"] { grid-template-columns: minmax(0, 1fr); }
   .detailDivider { display: none; }
-  .inspector { position: fixed; z-index: 5; inset: auto 8px 62px; max-block-size: 68dvh; overflow-y: auto; box-shadow: 0 0 0 100vmax rgb(4 13 29 / 18%); }
+  .inspector { position: absolute; z-index: 5; inset: 0; box-shadow: 0 6px 24px rgb(4 13 29 / 18%); }
 }
 @media (pointer: coarse) {
   .taskRows li .taskTitle, .taskList > form input, .taskList > form select, .taskList > form button { min-block-size: 44px; }

@@ -221,7 +221,7 @@ export function TaskList({ workspaceId, canEdit, openOnly = false, view, details
 
   return <div className={styles.taskLayout} data-details={Boolean(detail)}
     style={{ "--details-width": `${detailsWidth}px` } as CSSProperties}>
-    <div className={styles.taskList}>
+    <div className={styles.taskList} role="region" aria-label="Список задач" tabIndex={0}>
     {view === "all" && <div className={styles.actions}>
       <button type="button" aria-pressed={archived} disabled={busy || loading} onClick={() => {
         setArchived(!archived);

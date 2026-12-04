@@ -261,7 +261,7 @@ export function WorkspaceShell({ id }: { id: string }) {
             {workspace.canEdit && <button type="button" className={styles.toolbarButton} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>}
           </div>
         </header>
-        <section className={styles.content} id="workspace-content" tabIndex={-1}>
+        <section className={styles.content} id="workspace-content" data-section={current} tabIndex={-1}>
           {current === "today" && <time className={styles.muted} suppressHydrationWarning>{new Intl.DateTimeFormat("ru", { dateStyle: "full" }).format(new Date())}</time>}
           <h1>{labels[current]}</h1>
           {current === "settings" ? (

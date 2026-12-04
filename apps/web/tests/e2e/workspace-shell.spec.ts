@@ -3,6 +3,47 @@ import { expect, test } from "@playwright/test";
 const workspace = "/workspace/example";
 const workspaceApi = "**/api/v1/workspaces/example";
 
+test("keeps the workspace and navigation within the screen while the task list scrolls", async ({ page }) => {
+  await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Проверка прокрутки", role: "owner" } }));
+  await page.route("**/api/v1/workspaces/example/tasks/today?*", (route) => route.fulfill({
+    json: { items: Array.from({ length: 32 }, (_, index) => ({
+      id: String(index), workspace_id: "example", title: `Задача ${index + 1}`,
+      description: Array.from({ length: 45 }, () => "Описание задачи.").join("\n"),
+      priority: "normal", status: "open", tags: [], version: 1,
+    })), next_cursor: null },
+  }));
+  for (const [width, height] of [[1280, 620], [844, 390], [390, 844], [320, 568]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(workspace);
+    const list = page.getByRole("region", { name: "Список задач" });
+    const header = page.getByRole("link", { name: "Проверка прокрутки" });
+    await expect(list.getByRole("button", { name: "Задача 32", exact: true })).toBeVisible();
+    const before = await header.boundingBox();
+    await expect.poll(() => list.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    expect(await header.boundingBox()).toEqual(before);
+    expect(await page.evaluate(() => ({
+      width: document.documentElement.scrollWidth,
+      height: document.documentElement.scrollHeight,
+      top: window.scrollY,
+    }))).toEqual({ width, height, top: 0 });
+    const nav = page.getByRole("navigation", { name: width <= 760 || height <= 460 ? "Разделы на телефоне" : "Разделы", exact: true });
+    await expect(nav.getByRole("link", { name: "Сегодня" })).toBeInViewport();
+
+    await list.getByRole("button", { name: "Задача 32", exact: true }).click();
+    const details = page.getByRole("complementary", { name: "Детали задачи" });
+    await expect(details.getByRole("button", { name: "Закрыть детали задачи" })).toBeInViewport();
+    expect(await details.getByText("Описание задачи.").evaluate((node) => {
+      const scroller = node.parentElement!;
+      scroller.scrollTop = scroller.scrollHeight;
+      return scroller.scrollTop > 0;
+    })).toBe(true);
+    await expect(details.getByRole("button", { name: "Закрыть детали задачи" })).toBeInViewport();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  }
+});
+
 test("resizes both panes, collapses navigation and delays action tips", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.route(workspaceApi, (route) => route.fulfill({ json: { name: "Проверка панелей", role: "owner" } }));
