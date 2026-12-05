@@ -451,7 +451,7 @@ def test_postgresql_inbox_contract() -> None:
                         )
                     )
 
-            page_params = {"day": str(anchor_day), "limit": 1}
+            page_params: dict[str, str | int] = {"day": str(anchor_day), "limit": 1}
             page_one_response = left.get(upcoming_url, params=page_params)
             assert page_one_response.headers["Cache-Control"] == "no-store"
             page_one = page_one_response.json()
@@ -485,7 +485,7 @@ def test_postgresql_inbox_contract() -> None:
             bounds = {"start": str(anchor_day), "end": str(later)}
             calendar_response = left.get(calendar_url, params={**bounds, "limit": 1})
             assert calendar_response.headers["Cache-Control"] == "no-store"
-            ids = []
+            ids: list[str] = []
             calendar_page = calendar_response.json()
             while True:
                 ids.extend(item["id"] for item in calendar_page["items"])

@@ -110,7 +110,11 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
             )
             assert left.get(url, params=period).json()["items"] == [event]
             assert right.get(url, params=period).status_code == 404
-            full = {"start": period["start"], "end": "2026-03-10T04:00:00Z", "limit": 1}
+            full: dict[str, str | int] = {
+                "start": period["start"],
+                "end": "2026-03-10T04:00:00Z",
+                "limit": 1,
+            }
             first = left.get(url, params=full).json()
             assert first == {"items": [event], "next_cursor": event["id"]}
             second = left.get(url, params={**full, "after": first["next_cursor"]}).json()

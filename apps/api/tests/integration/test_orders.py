@@ -12,9 +12,10 @@ from synapsex.api_contract import register_problem_handlers
 from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
+from synapsex.modules.crm.clients import ClientService
 from synapsex.modules.crm.orders import OrderService
-from synapsex.modules.crm.router import order_router
-from synapsex.modules.crm.schema import order_status_history, orders
+from synapsex.modules.crm.router import client_router, order_router
+from synapsex.modules.crm.schema import client_notes, clients, order_status_history, orders
 
 ORIGIN = "https://synapsex.test"
 PASSWORD = "synthetic-only-order-test-password"
@@ -54,6 +55,7 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
     register_problem_handlers(api)
     api.include_router(identity_router(identity, ORIGIN))
     api.include_router(order_router(identity, OrderService(runtime), ORIGIN))
+    api.include_router(client_router(identity, ClientService(runtime), ORIGIN))
     url = f"/api/v1/workspaces/{left_space}/orders"
     other_url = f"/api/v1/workspaces/{right_space}/orders"
     order_id = uuid4()
@@ -124,8 +126,71 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
             ).json()
             assert previous["items"][0]["status"] == "new"
             assert previous["next_cursor"] is None
+
+            contacts_url = f"/api/v1/workspaces/{left_space}/clients"
+            other_contacts = f"/api/v1/workspaces/{right_space}/clients"
+            client_key = str(uuid4())
+            contact_headers = {**auth, "Idempotency-Key": client_key}
+            lead = {
+                "name": "Synthetic contact",
+                "kind": "lead",
+                "status": "new",
+                "company": "Synthetic studio",
+                "niche": "Design",
+                "source": "Kwork",
+                "contacts": "fixture@example.test",
+                "message_template": "Synthetic draft",
+            }
+            assert left.post(contacts_url, json=lead, headers=contact_headers).status_code == 201
+            assert (
+                left.post(contacts_url, json=lead, headers=contact_headers).headers["ETag"] == '"1"'
+            )
+            assert [
+                item["id"]
+                for item in left.get(contacts_url, params={"kind": "lead"}).json()["items"]
+            ] == [client_key]
+            contact_url = f"{contacts_url}/{client_key}"
+            notes_url = f"{contact_url}/notes"
+            assert right.get(f"{other_contacts}/{client_key}/notes").status_code == 404
+            note_headers = {**auth, "Idempotency-Key": str(uuid4())}
+            recorded = left.post(
+                notes_url, json={"body": "Synthetic meeting"}, headers=note_headers
+            )
+            assert recorded.status_code == 201
+            assert (
+                left.post(
+                    notes_url, json={"body": "Synthetic meeting"}, headers=note_headers
+                ).json()
+                == recorded.json()
+            )
+            assert (
+                left.post(notes_url, json={"body": "Different"}, headers=note_headers).status_code
+                == 409
+            )
+            assert (
+                left.patch(
+                    contact_url,
+                    json={**lead, "kind": "client", "status": "active"},
+                    headers={**auth, "If-Match": '"1"'},
+                ).status_code
+                == 200
+            )
+            assert (
+                left.patch(contact_url, json=lead, headers={**auth, "If-Match": '"1"'}).status_code
+                == 409
+            )
+            assert left.get(contacts_url, params={"kind": "lead"}).json()["items"] == []
+            assert (
+                left.get(contacts_url, params={"kind": "client", "search": "studio"}).json()[
+                    "items"
+                ][0]["id"]
+                == client_key
+            )
+            assert left.get(notes_url).json()["items"] == [recorded.json()]
     finally:
         with owner.begin() as connection:
+            connection.execute(delete(client_notes).where(client_notes.c.workspace_id.in_(spaces)))
+            connection.execute(delete(clients).where(clients.c.workspace_id.in_(spaces)))
             connection.execute(
                 delete(order_status_history).where(order_status_history.c.workspace_id.in_(spaces))
             )

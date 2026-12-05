@@ -6,6 +6,7 @@ import { IconAction } from "../../shared/icon-action";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import common from "../../shared/record-list.module.css";
 import { eventInstant, localDateTime } from "../planning/event-time";
+import { Clients } from "./clients";
 import styles from "./orders.module.css";
 
 type Order = components["schemas"]["Order"];
@@ -43,7 +44,20 @@ function OrderDate({ item }: { item: Summary }) {
   return <time dateTime={date}>{formatDate.format(new Date(date))}</time>;
 }
 
-export function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+export function Crm({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+  const sections = { orders: "Заказы", client: "Клиенты", lead: "Лиды" } as const;
+  const [section, setSection] = useState<keyof typeof sections>("orders");
+  return <div className={styles.registry}>
+    <div className={common.actions} role="group" aria-label="Разделы заказчиков">
+      {(["orders", "client", "lead"] as const).map((value) => <button key={value} type="button"
+        aria-pressed={section === value} onClick={() => setSection(value)}>{sections[value]}</button>)}
+    </div>
+    {section === "orders" ? <Orders workspaceId={workspaceId} canEdit={canEdit} /> :
+      <Clients key={section} workspaceId={workspaceId} kind={section} canEdit={canEdit} />}
+  </div>;
+}
+
+function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/orders`;
   const [query, setQuery] = useState("");
   const [refresh, setRefresh] = useState(0);

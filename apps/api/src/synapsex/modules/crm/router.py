@@ -17,6 +17,17 @@ from synapsex.modules.planning.router import (
     read_version_tag,
 )
 
+from .clients import (
+    Client,
+    ClientInput,
+    ClientKind,
+    ClientNote,
+    ClientNotFound,
+    ClientService,
+    ClientsPage,
+    NoteInput,
+    NotesPage,
+)
 from .orders import (
     InvalidOrderCursor,
     Order,
@@ -29,10 +40,10 @@ from .orders import (
 )
 
 
-def versioned(response: Response, order: Order) -> Order:
-    response.headers["ETag"] = f'"{order.version}"'
+def versioned[T: Order | Client](response: Response, record: T) -> T:
+    response.headers["ETag"] = f'"{record.version}"'
     response.headers["Cache-Control"] = "no-store"
-    return order
+    return record
 
 
 def missing_order() -> ApiProblem:
@@ -155,5 +166,143 @@ def order_router(
             raise missing_order() from error
         response.headers["Cache-Control"] = "no-store"
         return page
+
+    return router
+
+
+def client_router(
+    identity: IdentityService | None, clients: ClientService | None, origin: str
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/workspaces/{workspace_id}/clients",
+        tags=["clients"],
+        responses=problem_responses(401, 403, 404, 422, 503),
+    )
+
+    def service() -> ClientService:
+        if clients is None:
+            raise ApiProblem(503, "clients_unavailable", "Карточки недоступны")
+        return clients
+
+    def missing() -> ApiProblem:
+        return ApiProblem(404, "client_not_found", "Карточка не найдена")
+
+    @router.get("", operation_id="list_clients")
+    def list_clients(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        kind: ClientKind | None = None,
+        search: Annotated[str, Query(max_length=100)] = "",
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> ClientsPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        response.headers["Cache-Control"] = "no-store"
+        return service().list(workspace_id, kind, search.strip(), after, limit)
+
+    @router.get("/{client_id}", operation_id="get_client")
+    def get_client(
+        workspace_id: UUID, client_id: UUID, response: Response, cookie: SessionCookie = None
+    ) -> Client:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            return versioned(response, service().get(workspace_id, client_id))
+        except ClientNotFound as error:
+            raise missing() from error
+
+    @router.post(
+        "",
+        operation_id="create_client",
+        status_code=201,
+        responses={**problem_responses(409), 201: {"headers": VERSION_HEADERS}},
+    )
+    def create_client(
+        workspace_id: UUID,
+        payload: ClientInput,
+        key: IdempotencyKey,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Client:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            return versioned(response, service().save(workspace_id, key, payload))
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "idempotency_conflict", "Этот запрос уже создал другую карточку"
+            ) from error
+
+    @router.patch(
+        "/{client_id}",
+        operation_id="update_client",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def update_client(
+        workspace_id: UUID,
+        client_id: UUID,
+        payload: ClientInput,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Client:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            return versioned(
+                response,
+                service().save(workspace_id, client_id, payload, read_version_tag(if_match)),
+            )
+        except ClientNotFound as error:
+            raise missing() from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Карточка уже изменилась") from error
+
+    @router.get("/{client_id}/notes", operation_id="list_client_notes")
+    def list_notes(
+        workspace_id: UUID,
+        client_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> NotesPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().notes(workspace_id, client_id, after, limit)
+        except ClientNotFound as error:
+            raise missing() from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    @router.post(
+        "/{client_id}/notes",
+        operation_id="create_client_note",
+        status_code=201,
+        responses=problem_responses(409),
+    )
+    def add_note(
+        workspace_id: UUID,
+        client_id: UUID,
+        payload: NoteInput,
+        key: IdempotencyKey,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> ClientNote:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            result = service().add_note(workspace_id, client_id, actor, key, payload)
+        except ClientNotFound as error:
+            raise missing() from error
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "idempotency_conflict", "Этот запрос уже создал другую запись"
+            ) from error
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     return router
