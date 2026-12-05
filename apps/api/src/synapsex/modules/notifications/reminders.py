@@ -2,14 +2,14 @@ from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Connection, Engine, and_, func, select, update
+from sqlalchemy import Connection, Engine, and_, func, literal, select, union_all, update
 from sqlalchemy.dialects.postgresql import insert
 
 from synapsex.api_contract import UtcDateTime
 from synapsex.identity.schema import memberships, users
-from synapsex.modules.planning.schema import tasks
+from synapsex.modules.planning.schema import calendar_events, recurrence_exceptions, tasks
 
-from .schema import task_reminders
+from .schema import event_reminders, task_reminders
 
 
 class ReminderTime(BaseModel):
@@ -17,15 +17,17 @@ class ReminderTime(BaseModel):
     scheduled_at: UtcDateTime | None
 
 
-class TaskNotification(BaseModel):
-    task_id: UUID
+class Notification(BaseModel):
+    id: UUID
+    task_id: UUID | None
+    event_id: UUID | None
     title: str
     scheduled_at: UtcDateTime
     delivered_at: UtcDateTime
 
 
 class NotificationPage(BaseModel):
-    items: list[TaskNotification]
+    items: list[Notification]
     next_cursor: UUID | None
 
 
@@ -145,7 +147,43 @@ class ReminderService:
             .values(processed_at=func.now(), delivered=eligible)
         )
         with self.engine.begin() as connection:
-            return connection.execute(statement).rowcount
+            return connection.execute(statement).rowcount + self._deliver_events(
+                connection, batch_size
+            )
+
+    def _deliver_events(self, connection: Connection, batch_size: int) -> int:
+        event = event_reminders.c
+        eligible = (
+            select(memberships.c.user_id)
+            .join_from(
+                memberships,
+                users,
+                users.c.id == memberships.c.user_id,
+            )
+            .where(
+                memberships.c.workspace_id == event.workspace_id,
+                memberships.c.user_id == event.user_id,
+                users.c.disabled_at.is_(None),
+            )
+            .correlate(event_reminders)
+            .exists()
+        )
+        due = (
+            select(event.id)
+            .where(
+                event.processed_at.is_(None),
+                event.scheduled_at <= func.now(),
+            )
+            .order_by(event.scheduled_at)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+            .cte("due_events")
+        )
+        return connection.execute(
+            update(event_reminders)
+            .where(event.id == due.c.id)
+            .values(processed_at=func.now(), delivered=eligible)
+        ).rowcount
 
     def notifications(
         self, scope: UUID, actor: UUID, after: UUID | None, limit: int
@@ -157,7 +195,9 @@ class ReminderService:
         )
         query = (
             select(
+                reminder.task_id.label("id"),
                 reminder.task_id,
+                literal(None).label("event_id"),
                 tasks.c.title,
                 reminder.scheduled_at,
                 reminder.processed_at.label("delivered_at"),
@@ -172,27 +212,59 @@ class ReminderService:
             )
             .where(*conditions)
         )
+        event = event_reminders.c
+        exception = recurrence_exceptions.c
+        event_query = (
+            select(
+                event.id,
+                literal(None).label("task_id"),
+                event.event_id,
+                func.coalesce(exception.title, calendar_events.c.title).label("title"),
+                event.scheduled_at,
+                event.processed_at.label("delivered_at"),
+            )
+            .join_from(
+                event_reminders,
+                calendar_events,
+                and_(
+                    calendar_events.c.workspace_id == event.workspace_id,
+                    calendar_events.c.id == event.event_id,
+                ),
+            )
+            .join_from(
+                event_reminders,
+                recurrence_exceptions,
+                and_(
+                    exception.workspace_id == event.workspace_id,
+                    exception.event_id == event.event_id,
+                    exception.original_starts_at == event.original_starts_at,
+                ),
+                isouter=True,
+            )
+            .where(event.workspace_id == scope, event.user_id == actor, event.delivered.is_(True))
+        )
+        combined = union_all(query, event_query).subquery()
+        page = select(combined)
+        ordered = combined.c
         with self.engine.connect() as connection:
             if after is not None:
                 anchor = connection.execute(
-                    select(reminder.processed_at).where(*conditions, reminder.task_id == after)
+                    select(ordered.delivered_at).where(ordered.id == after)
                 ).scalar_one_or_none()
                 if anchor is None:
                     raise NotificationCursorExpired
-                query = query.where(
-                    (reminder.processed_at < anchor)
-                    | and_(reminder.processed_at == anchor, reminder.task_id < after)
+                page = page.where(
+                    (ordered.delivered_at < anchor)
+                    | and_(ordered.delivered_at == anchor, ordered.id < after)
                 )
             rows = (
                 connection.execute(
-                    query.order_by(reminder.processed_at.desc(), reminder.task_id.desc()).limit(
-                        limit + 1
-                    )
+                    page.order_by(ordered.delivered_at.desc(), ordered.id.desc()).limit(limit + 1)
                 )
                 .mappings()
                 .all()
             )
         return NotificationPage(
-            items=[TaskNotification.model_validate(dict(row)) for row in rows[:limit]],
-            next_cursor=rows[limit - 1]["task_id"] if len(rows) > limit else None,
+            items=[Notification.model_validate(dict(row)) for row in rows[:limit]],
+            next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
         )

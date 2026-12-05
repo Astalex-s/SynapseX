@@ -8,7 +8,7 @@ import { priorities, TaskEditor } from "./task-editor";
 import { PaneDivider } from "../../shared/pane-divider";
 import { IconAction } from "../../shared/icon-action";
 import { CalendarGrid, type CalendarEventGrid } from "./calendar-grid";
-import { TaskReminder } from "./task-reminder";
+import { ReminderEditor } from "./task-reminder";
 import { localDay, type CalendarSelection } from "./calendar-dates";
 
 type Task = components["schemas"]["Task"];
@@ -83,7 +83,7 @@ function TaskDetails({ task, change, disabled, onSaved }: {
       <button disabled={disabled}>Сохранить срок</button>
     </form>}
     {reminderOpen && change && !editing && task.status === "open" &&
-      <TaskReminder workspaceId={task.workspace_id} taskId={task.id} />}
+      <ReminderEditor kind="task" url={`/api/v1/workspaces/${encodeURIComponent(task.workspace_id)}/tasks/${encodeURIComponent(task.id)}/reminder`} />}
   </div>;
 }
 

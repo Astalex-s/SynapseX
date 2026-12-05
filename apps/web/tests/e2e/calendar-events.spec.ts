@@ -134,7 +134,7 @@ test("creates a weekly series and edits the whole series or its future from a la
   await expect(page.getByRole("button", { name: /Встреча по субботам 09:00.*Повтор/ })).toBeVisible();
 });
 
-test("moves one occurrence by mouse and form, then skips it while the next repeat remains", async ({ page }) => {
+test("saves a reminder on an individual repeat and moves or skips that repeat", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-03-14T16:00:00Z"));
   const original = "2026-03-14T13:00:00Z";
   const title = "Встреча проекта";
@@ -173,6 +173,15 @@ test("moves one occurrence by mouse and form, then skips it while the next repea
     replacement = mutation.replacement;
     return route.fulfill({ json: { ...series, version: ++version } });
   });
+  let savedReminder = false;
+  await page.route("**/calendar/events/series/reminder?*", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("original_starts_at")).toBe(original);
+    if (route.request().method() === "GET") return route.fulfill({ json: { minutes_before: null } });
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataJSON()).toEqual({ minutes_before: 30 });
+    savedReminder = true;
+    return route.fulfill({ json: { minutes_before: 30 } });
+  });
 
   await page.goto("/workspace/example#calendar");
   await page.getByRole("button", { name: "Месяц", exact: true }).click();
@@ -188,6 +197,11 @@ test("moves one occurrence by mouse and form, then skips it while the next repea
   const dialog = page.getByRole("dialog");
   await page.setViewportSize({ width: 320, height: 640 });
   await moved.press("Enter");
+  await dialog.getByRole("button", { name: "Напоминание о событии" }).click();
+  await dialog.getByLabel("За сколько минут до начала").fill("30");
+  await dialog.getByRole("button", { name: "Сохранить напоминание" }).click();
+  await expect(dialog.getByText("Напоминание сохранено.")).toBeVisible();
+  expect(savedReminder).toBe(true);
   await dialog.getByLabel("Начало").fill("2026-03-16T09:30");
   await dialog.getByLabel("Окончание").fill("2026-03-16T10:30");
   await dialog.getByRole("button", { name: "Сохранить этот повтор" }).click();

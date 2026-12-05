@@ -3,6 +3,7 @@ import { IconAction } from "../../shared/icon-action";
 import { workspaceErrorMessage } from "../../shared/workspace-api";
 import type { CalendarEvent, EventDetails, EventInput } from "./calendar-events";
 import { eventInstant, localDateTime } from "./event-time";
+import { ReminderEditor } from "./task-reminder";
 import styles from "./calendar.module.css";
 
 type Repeat = NonNullable<EventInput["recurrence"]>["rrule"] | "";
@@ -16,8 +17,8 @@ function eventDraft(source: EventDetails | null, day: string) {
   };
 }
 
-export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSaveOccurrence, onSaveFuture }: {
-  entry: CalendarEvent | null; day: string; canEdit: boolean; onClose: () => void;
+export function CalendarEventDialog({ entry, workspaceId, day, canEdit, onClose, onSave, onSaveOccurrence, onSaveFuture }: {
+  entry: CalendarEvent | null; workspaceId: string; day: string; canEdit: boolean; onClose: () => void;
   onSave: (payload: EventInput, entry: CalendarEvent | null, key: string) => Promise<void>;
   onSaveOccurrence: (entry: CalendarEvent, replacement: EventDetails | null) => Promise<void>;
   onSaveFuture: (entry: CalendarEvent, replacement: EventInput) => Promise<void>;
@@ -50,6 +51,7 @@ export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSa
   const { repeat, until } = rules[scope];
   const timeZone = entry?.recurrence?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [saving, setSaving] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const [error, setError] = useState("");
   const creation = useRef<{ payload: string; key: string } | null>(null);
 
@@ -150,5 +152,14 @@ export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSa
           onClick={() => void persist(() => onSaveOccurrence(entry, null))}>Пропустить этот повтор</button>}
       </div>}
     </form>
+    {entry && canEdit && <div className={styles.eventReminder}>
+      <IconAction icon="bell" label="Напоминание о событии"
+        aria-expanded={reminderOpen} disabled={saving}
+        onClick={() => setReminderOpen(!reminderOpen)} />
+      {reminderOpen && <ReminderEditor kind="event" url={
+        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/calendar/events/${encodeURIComponent(entry.series?.id ?? entry.id)}/reminder` +
+        (entry.series ? `?original_starts_at=${encodeURIComponent(entry.series.original_starts_at)}` : "")
+      } />}
+    </div>}
   </dialog>;
 }

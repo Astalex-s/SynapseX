@@ -20,7 +20,7 @@ test("saves a reminder after a connection error and opens delivered notification
     return route.fulfill({ json: { scheduled_at: instant } });
   });
   await page.route("**/api/v1/workspaces/example/notifications", (route) =>
-    route.fulfill({ json: { items: [{ task_id: task.id, title: task.title,
+    route.fulfill({ json: { items: [{ id: task.id, task_id: task.id, event_id: null, title: task.title,
       scheduled_at: instant, delivered_at: instant }], next_cursor: null } }));
 
   await page.goto("/workspace/example");

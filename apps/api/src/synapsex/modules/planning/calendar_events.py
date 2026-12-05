@@ -3,12 +3,13 @@ from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
 from heapq import merge
 from typing import Annotated, Self
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     StringConstraints,
     TypeAdapter,
     field_validator,
@@ -18,6 +19,7 @@ from sqlalchemy import Connection, Engine, and_, case, func, literal, or_, selec
 from sqlalchemy.dialects.postgresql import insert
 
 from synapsex.api_contract import UtcDateTime
+from synapsex.modules.notifications.schema import event_reminders
 
 from .calendar_recurrence import (
     EventRecurrence,
@@ -82,6 +84,11 @@ class FutureOccurrencesChange(BaseModel):
     replacement: EventInput
 
 
+class EventReminder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minutes_before: Annotated[int, Field(strict=True, ge=0, le=10080)] | None
+
+
 event_overrides = TypeAdapter(list[OccurrenceChange])
 
 
@@ -119,6 +126,10 @@ class CalendarOccurrenceNotFound(Exception):
 
 
 class InvalidSeriesBoundary(Exception):
+    pass
+
+
+class EventReminderTimeInPast(Exception):
     pass
 
 
@@ -174,6 +185,75 @@ def require_occurrence(base: StoredCalendarEvent, instant: datetime) -> EventRec
     ):
         raise CalendarOccurrenceNotFound
     return rule
+
+
+def effective_start(
+    connection: Connection, base: StoredCalendarEvent, original: datetime | None
+) -> datetime | None:
+    if original is None:
+        return base.starts_at if base.recurrence is None else None
+    require_occurrence(base, original)
+    exception = recurrence_exceptions.c
+    row = connection.execute(
+        select(exception.starts_at).where(
+            exception.workspace_id == base.workspace_id,
+            exception.event_id == base.id,
+            exception.original_starts_at == original,
+        )
+    ).one_or_none()
+    return original if row is None else row.starts_at
+
+
+def refresh_event_reminders(
+    connection: Connection, base: StoredCalendarEvent, *, original: datetime | None = None
+) -> None:
+    reminder = event_reminders.c
+    exceptions = recurrence_exceptions.c
+    query = (
+        select(
+            event_reminders,
+            exceptions.original_starts_at.label("exception_key"),
+            exceptions.starts_at.label("exception_start"),
+        )
+        .join_from(
+            event_reminders,
+            recurrence_exceptions,
+            and_(
+                exceptions.workspace_id == reminder.workspace_id,
+                exceptions.event_id == reminder.event_id,
+                exceptions.original_starts_at == reminder.original_starts_at,
+            ),
+            isouter=True,
+        )
+        .where(
+            reminder.workspace_id == base.workspace_id,
+            reminder.event_id == base.id,
+            reminder.minutes_before.is_not(None),
+            reminder.processed_at.is_(None),
+        )
+    )
+    if original is not None:
+        query = query.where(reminder.original_starts_at == original)
+    now = datetime.now(UTC)
+    for row in connection.execute(query.with_for_update(of=event_reminders)).mappings():
+        slot = row["original_starts_at"]
+        if slot is None:
+            starts_at = base.starts_at if base.recurrence is None else None
+        else:
+            try:
+                require_occurrence(base, slot)
+            except CalendarOccurrenceNotFound:
+                starts_at = None
+            else:
+                starts_at = row["exception_start"] if row["exception_key"] else slot
+        due_at = (
+            starts_at - timedelta(minutes=row["minutes_before"])
+            if starts_at is not None and starts_at >= now
+            else None
+        )
+        connection.execute(
+            update(event_reminders).where(reminder.id == row["id"]).values(scheduled_at=due_at)
+        )
 
 
 def expand_series(
@@ -232,6 +312,69 @@ def expand_series(
 class CalendarEventService:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
+
+    def reminder(
+        self,
+        scope: UUID,
+        actor: UUID,
+        event_id: UUID,
+        original: datetime | None,
+        change: EventReminder | None = None,
+    ) -> EventReminder:
+        table = calendar_events.c
+        reminder = event_reminders.c
+        identity = (
+            reminder.workspace_id == scope,
+            reminder.event_id == event_id,
+            reminder.user_id == actor,
+            reminder.original_starts_at.is_not_distinct_from(original),
+        )
+        with self.engine.begin() as connection:
+            query = select(calendar_events).where(table.workspace_id == scope, table.id == event_id)
+            # Event writes take this lock first, so a schedule cannot use a stale event start.
+            if change is not None:
+                query = query.with_for_update()
+            row = connection.execute(query).mappings().one_or_none()
+            if row is None:
+                raise CalendarEventNotFound
+            start = effective_start(
+                connection, StoredCalendarEvent.model_validate(dict(row)), original
+            )
+            if start is None:
+                raise CalendarOccurrenceNotFound
+            current = connection.execute(
+                select(reminder.minutes_before).where(*identity)
+            ).scalar_one_or_none()
+            if change is None or change.minutes_before == current:
+                return EventReminder(minutes_before=current)
+            minutes = change.minutes_before
+            scheduled = start - timedelta(minutes=minutes) if minutes is not None else None
+            if (
+                scheduled is not None
+                and scheduled <= connection.execute(select(func.clock_timestamp())).scalar_one()
+            ):
+                raise EventReminderTimeInPast
+            statement = insert(event_reminders).values(
+                id=uuid4(),
+                workspace_id=scope,
+                event_id=event_id,
+                user_id=actor,
+                original_starts_at=original,
+                minutes_before=minutes,
+                scheduled_at=scheduled,
+            )
+            connection.execute(
+                statement.on_conflict_do_update(
+                    constraint="uq_event_reminder_occurrence",
+                    set_={
+                        "minutes_before": minutes,
+                        "scheduled_at": scheduled,
+                        "delivered": False,
+                        "processed_at": None,
+                    },
+                )
+            )
+            return change
 
     def create(self, scope: UUID, key: UUID, payload: EventInput) -> CalendarEvent:
         # Excluding null recurrence keeps replay keys valid for events created before this field.
@@ -382,6 +525,7 @@ class CalendarEventService:
                 and changed.starts_at >= changed.occurrences_before
             ):
                 raise InvalidSeriesBoundary
+            refresh_event_reminders(connection, changed)
             return changed
 
     def change_occurrence(
@@ -408,6 +552,7 @@ class CalendarEventService:
                     set_=replacement,
                 )
             )
+            refresh_event_reminders(connection, base, original=payload.original_starts_at)
             return base
 
     def change_future(
@@ -448,7 +593,9 @@ class CalendarEventService:
             # Cut at the start of the selected local day so later edits to the old segment
             # cannot reintroduce a repeat at a different hour on the split day.
             boundary = datetime.combine(split_day, time.min, zone).astimezone(UTC)
-            write_event(connection, scope, event_id, version, {"occurrences_before": boundary})
+            previous = write_event(
+                connection, scope, event_id, version, {"occurrences_before": boundary}
+            )
             now = datetime.now(UTC)
             created = (
                 connection.execute(
@@ -477,7 +624,49 @@ class CalendarEventService:
                 copy_future_exceptions(
                     connection, base, rule, split, replacement, next_rule, next_id
                 )
-            return CalendarEvent.model_validate(dict(created))
+            upcoming = StoredCalendarEvent.model_validate(dict(created))
+            reminders = event_reminders.c
+            pending = connection.execute(
+                select(reminders.id, reminders.original_starts_at)
+                .where(
+                    reminders.workspace_id == scope,
+                    reminders.event_id == event_id,
+                    reminders.original_starts_at >= split,
+                    reminders.processed_at.is_(None),
+                    reminders.minutes_before.is_not(None),
+                )
+                .with_for_update()
+            ).all()
+            for pending_reminder in pending:
+                original = pending_reminder.original_starts_at
+                if base.occurrences_before is not None and original >= base.occurrences_before:
+                    continue
+                if not matches_occurrence(rule, base.starts_at, original):
+                    continue
+                if next_rule is None and original != split:
+                    continue
+                mapped = (
+                    remap_slot(rule, split, replacement, next_rule, original) if next_rule else None
+                )
+                if next_rule is not None and mapped is None:
+                    continue
+                if (
+                    mapped is not None
+                    and base.occurrences_before is not None
+                    and mapped >= base.occurrences_before
+                ):
+                    continue
+                connection.execute(
+                    update(event_reminders)
+                    .where(reminders.id == pending_reminder.id)
+                    .values(
+                        event_id=next_id,
+                        original_starts_at=mapped,
+                    )
+                )
+            refresh_event_reminders(connection, previous)
+            refresh_event_reminders(connection, upcoming)
+            return upcoming
 
 
 def copy_future_exceptions(
@@ -497,9 +686,6 @@ def copy_future_exceptions(
             exceptions.original_starts_at > split,
         )
     ).mappings()
-    zone = ZoneInfo(rule.time_zone)
-    split_day = split.astimezone(zone).date()
-    local_first = replacement.starts_at.astimezone(zone)
     overrides = []
     for row in rows:
         original = row["original_starts_at"]
@@ -507,13 +693,7 @@ def copy_future_exceptions(
             base.occurrences_before is not None and original >= base.occurrences_before
         ) or not matches_occurrence(rule, base.starts_at, original):
             continue
-        # Match slots by local day. Keep explicitly moved appointments at their saved time.
-        index = (original.astimezone(zone).date() - split_day).days // recurrence_step(rule)
-        offset = index * recurrence_step(next_rule)
-        if offset > ((next_rule.until or datetime.max.date()) - local_first.date()).days:
-            continue
-        day = local_first.date() + timedelta(days=offset)
-        instant = occurrence_on(replacement.starts_at, local_first, day, zone)
+        instant = remap_slot(rule, split, replacement, next_rule, original)
         if instant is None or (
             base.occurrences_before is not None and instant >= base.occurrences_before
         ):
@@ -521,3 +701,22 @@ def copy_future_exceptions(
         overrides.append({**row, "event_id": next_id, "original_starts_at": instant})
     if overrides:
         connection.execute(insert(recurrence_exceptions), overrides)
+
+
+def remap_slot(
+    rule: EventRecurrence,
+    split: datetime,
+    replacement: EventInput,
+    next_rule: EventRecurrence,
+    original: datetime,
+) -> datetime | None:
+    # Use the same slot mapping for exceptions and their reminders across DST changes.
+    zone = ZoneInfo(rule.time_zone)
+    split_day = split.astimezone(zone).date()
+    local_first = replacement.starts_at.astimezone(zone)
+    index = (original.astimezone(zone).date() - split_day).days // recurrence_step(rule)
+    offset = index * recurrence_step(next_rule)
+    if offset > ((next_rule.until or datetime.max.date()) - local_first.date()).days:
+        return None
+    day = local_first.date() + timedelta(days=offset)
+    return occurrence_on(replacement.starts_at, local_first, day, zone)

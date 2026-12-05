@@ -43,6 +43,7 @@
 .entry[draggable="true"] { cursor: grab; }
 .dialogHeader { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .dialogHeader h2 { margin: 0; }
+.eventReminder { margin-block-start: 12px; }
 .eventForm { display: grid; gap: 12px; }
 .eventForm label { display: grid; gap: 4px; min-inline-size: 0; }
 .eventForm input, .eventForm select { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; }

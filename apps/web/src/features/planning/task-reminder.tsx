@@ -6,10 +6,9 @@ import { json, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import styles from "../../shared/record-list.module.css";
 import { eventInstant, localDateTime } from "./event-time";
 
-type Reminder = components["schemas"]["ReminderTime"];
+type Reminder = components["schemas"]["ReminderTime"] | components["schemas"]["EventReminder"];
 
-export function TaskReminder({ workspaceId, taskId }: { workspaceId: string; taskId: string }) {
-  const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/reminder`;
+export function ReminderEditor({ url, kind }: { url: string; kind: "task" | "event" }) {
   const [stored, setStored] = useState<Reminder>();
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
@@ -23,7 +22,7 @@ export function TaskReminder({ workspaceId, taskId }: { workspaceId: string; tas
     void json<Reminder>(url, { signal: request.signal }).then((reminder) => {
       if (request.signal.aborted) return;
       setStored(reminder);
-      setDraft(reminder.scheduled_at ? localDateTime(reminder.scheduled_at) : "");
+      setDraft(reminderDraft(reminder));
     }).catch((failure: unknown) => {
       if (!request.signal.aborted) setError(workspaceErrorMessage(failure));
     }).finally(() => {
@@ -32,16 +31,17 @@ export function TaskReminder({ workspaceId, taskId }: { workspaceId: string; tas
     return () => request.abort();
   }, [url, retry]);
 
-  async function save(scheduledAt: string | null) {
+  async function save(value: string | null) {
     if (saving || loading) return;
     setSaving(true);
     setError("");
     setStatus("");
     try {
-      const saved = await write<Reminder>(url, { scheduled_at: scheduledAt }, "PUT");
+      const body = kind === "task" ? { scheduled_at: value } : { minutes_before: value === null ? null : Number(value) };
+      const saved = await write<Reminder>(url, body, "PUT");
       setStored(saved);
-      setDraft(saved.scheduled_at ? localDateTime(saved.scheduled_at) : "");
-      setStatus(saved.scheduled_at ? "Напоминание сохранено." : "Напоминание отменено.");
+      setDraft(reminderDraft(saved));
+      setStatus(value !== null ? "Напоминание сохранено." : "Напоминание отменено.");
     } catch (failure) {
       setError(workspaceErrorMessage(failure));
     } finally {
@@ -51,7 +51,11 @@ export function TaskReminder({ workspaceId, taskId }: { workspaceId: string; tas
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const instant = eventInstant(draft, stored?.scheduled_at ?? undefined);
+    if (kind === "event") {
+      void save(draft);
+      return;
+    }
+    const instant = eventInstant(draft, stored && "scheduled_at" in stored ? stored.scheduled_at ?? undefined : undefined);
     if (!instant) {
       setError("Выберите допустимые дату и время.");
       return;
@@ -65,14 +69,21 @@ export function TaskReminder({ workspaceId, taskId }: { workspaceId: string; tas
     <button type="button" onClick={() => { setError(""); setLoading(true); setRetry(retry + 1); }}>Повторить загрузку</button>
   </div>;
   return <form className={styles.editor} onSubmit={submit}>
-    <label>Дата и время напоминания
-      <input type="datetime-local" value={draft} required disabled={saving} onChange={(event) => setDraft(event.target.value)} />
+    <label>{kind === "event" ? "За сколько минут до начала" : "Дата и время напоминания"}
+      <input type={kind === "event" ? "number" : "datetime-local"}
+        min={kind === "event" ? 0 : undefined} max={kind === "event" ? 10080 : undefined}
+        value={draft} required disabled={saving} onChange={(event) => setDraft(event.target.value)} />
     </label>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
     <div className={styles.actions}>
       <button disabled={saving}>Сохранить напоминание</button>
-      {stored.scheduled_at && <button type="button" disabled={saving} onClick={() => void save(null)}>Отменить напоминание</button>}
+      {reminderDraft(stored) !== "" && <button type="button" disabled={saving} onClick={() => void save(null)}>Отменить напоминание</button>}
     </div>
   </form>;
+}
+
+function reminderDraft(reminder: Reminder) {
+  if ("scheduled_at" in reminder) return reminder.scheduled_at ? localDateTime(reminder.scheduled_at) : "";
+  return reminder.minutes_before?.toString() ?? "";
 }

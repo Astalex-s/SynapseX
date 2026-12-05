@@ -1,19 +1,21 @@
 import os
-from datetime import timedelta
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from argon2 import PasswordHasher
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete, insert, update
+from sqlalchemy import create_engine, delete, insert, select, update
 
 from synapsex.api_contract import register_problem_handlers
 from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
+from synapsex.modules.notifications.reminders import ReminderService
+from synapsex.modules.notifications.schema import event_reminders
 from synapsex.modules.planning.calendar_events import CalendarEventService
-from synapsex.modules.planning.router import calendar_event_router
+from synapsex.modules.planning.router import calendar_event_router, reminder_router
 from synapsex.modules.planning.schema import calendar_events, recurrence_exceptions
 
 ORIGIN = "https://synapsex.test"
@@ -46,6 +48,7 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
     register_problem_handlers(api)
     api.include_router(identity_router(identity, ORIGIN))
     api.include_router(calendar_event_router(identity, CalendarEventService(runtime), ORIGIN))
+    api.include_router(reminder_router(identity, ReminderService(runtime), ORIGIN))
     url = f"/api/v1/workspaces/{scope}/calendar/events"
     period = {"start": "2026-03-08T05:00:00Z", "end": "2026-03-09T04:00:00Z"}
     original = {
@@ -340,6 +343,138 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
                 "Last meeting"
             ]
 
+            now = datetime.now(UTC)
+            first_day = now + timedelta(days=4)
+            upcoming = {
+                "title": "Synthetic reminder event",
+                "starts_at": first_day.isoformat(),
+                "ends_at": (first_day + timedelta(hours=1)).isoformat(),
+                "recurrence": {"rrule": "FREQ=DAILY", "time_zone": "UTC"},
+            }
+            reminder_event = left.post(
+                url,
+                json=upcoming,
+                headers={**auth, "Idempotency-Key": str(uuid4())},
+            ).json()
+            reminder_event_url = f"{url}/{reminder_event['id']}"
+            reminder_url = f"{reminder_event_url}/reminder"
+            original = {"original_starts_at": first_day.isoformat()}
+            second_day = first_day + timedelta(days=1)
+            second_occurrence = {"original_starts_at": second_day.isoformat()}
+            assert right.get(reminder_url, params=original).status_code == 404
+            assert left.get(reminder_url, params=original).json() == {"minutes_before": None}
+            for occurrence in (original, second_occurrence):
+                assert left.put(
+                    reminder_url,
+                    params=occurrence,
+                    json={"minutes_before": 30},
+                    headers=auth,
+                ).json() == {"minutes_before": 30}
+            moved_start = first_day + timedelta(hours=2)
+            moved = left.patch(
+                f"{reminder_event_url}/occurrence",
+                headers={**auth, "If-Match": '"1"'},
+                json={
+                    **original,
+                    "replacement": {
+                        "title": "Moved reminder event",
+                        "starts_at": moved_start.isoformat(),
+                        "ends_at": (moved_start + timedelta(hours=1)).isoformat(),
+                    },
+                },
+            )
+            assert moved.status_code == 200
+            second_split = left.patch(
+                f"{reminder_event_url}/future",
+                headers={**auth, "If-Match": '"2"'},
+                json={
+                    **second_occurrence,
+                    "replacement": {
+                        **upcoming,
+                        "starts_at": (second_day + timedelta(hours=2)).isoformat(),
+                        "ends_at": (second_day + timedelta(hours=3)).isoformat(),
+                    },
+                },
+            )
+            assert second_split.status_code == 200
+            new_event_url = f"{url}/{second_split.json()['id']}"
+            new_slot = {"original_starts_at": (second_day + timedelta(hours=2)).isoformat()}
+            assert left.get(f"{new_event_url}/reminder", params=new_slot).json() == {
+                "minutes_before": 30
+            }
+            skip_reminder = left.patch(
+                f"{new_event_url}/occurrence",
+                headers={**auth, "If-Match": '"1"'},
+                json={**new_slot, "replacement": None},
+            )
+            assert skip_reminder.status_code == 200
+            assert left.get(f"{new_event_url}/reminder", params=new_slot).status_code == 404
+
+            with owner.begin() as connection:
+                times = (
+                    connection.execute(
+                        select(event_reminders.c.scheduled_at).where(
+                            event_reminders.c.workspace_id == scope
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert set(times) == {moved_start - timedelta(minutes=30), None}
+                connection.execute(
+                    update(event_reminders)
+                    .where(
+                        event_reminders.c.workspace_id == scope,
+                        event_reminders.c.scheduled_at.is_not(None),
+                    )
+                    .values(scheduled_at=now - timedelta(minutes=1))
+                )
+            assert ReminderService(runtime).deliver() == 1
+            assert ReminderService(runtime).deliver() == 0
+            notifications = left.get(f"/api/v1/workspaces/{scope}/notifications").json()["items"]
+            assert len(notifications) == 1
+            assert notifications[0]["event_id"] == reminder_event["id"]
+            assert notifications[0]["title"] == "Moved reminder event"
+            assert notifications[0]["task_id"] is None
+
+            standalone = {key: value for key, value in upcoming.items() if key != "recurrence"}
+            standalone_id = left.post(
+                url, json=standalone, headers={**auth, "Idempotency-Key": str(uuid4())}
+            ).json()["id"]
+            standalone_url = f"{url}/{standalone_id}"
+            assert (
+                left.put(
+                    f"{standalone_url}/reminder",
+                    json={"minutes_before": 0},
+                    headers=auth,
+                ).status_code
+                == 200
+            )
+            assert (
+                left.patch(
+                    standalone_url,
+                    json={
+                        **standalone,
+                        "starts_at": moved_start.isoformat(),
+                        "ends_at": (moved_start + timedelta(hours=1)).isoformat(),
+                    },
+                    headers={**auth, "If-Match": '"1"'},
+                ).status_code
+                == 200
+            )
+            with owner.connect() as connection:
+                scheduled = connection.execute(
+                    select(event_reminders.c.scheduled_at).where(
+                        event_reminders.c.event_id == UUID(standalone_id)
+                    )
+                ).scalar_one()
+                assert scheduled == moved_start
+            assert left.put(
+                f"{standalone_url}/reminder",
+                json={"minutes_before": None},
+                headers=auth,
+            ).json() == {"minutes_before": None}
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships).where(memberships.c.user_id == user).values(role="viewer")
@@ -351,6 +486,9 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
             )
     finally:
         with owner.begin() as connection:
+            connection.execute(
+                delete(event_reminders).where(event_reminders.c.workspace_id == scope)
+            )
             connection.execute(
                 delete(recurrence_exceptions).where(recurrence_exceptions.c.workspace_id == scope)
             )

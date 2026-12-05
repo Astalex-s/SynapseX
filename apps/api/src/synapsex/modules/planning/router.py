@@ -33,6 +33,8 @@ from .calendar_events import (
     CalendarEventService,
     CalendarOccurrenceNotFound,
     EventInput,
+    EventReminder,
+    EventReminderTimeInPast,
     FutureOccurrencesChange,
     InvalidEventCursor,
     InvalidSeriesBoundary,
@@ -365,6 +367,45 @@ def calendar_event_router(
         if events is None:
             raise ApiProblem(503, "events_unavailable", "События недоступны")
         return events
+
+    @router.get("/{event_id}/reminder", operation_id="get_event_reminder")
+    def get_event_reminder(
+        workspace_id: UUID,
+        event_id: UUID,
+        response: Response,
+        original_starts_at: UtcDateTime | None = None,
+        cookie: SessionCookie = None,
+    ) -> EventReminder:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            result = service().reminder(workspace_id, actor, event_id, original_starts_at)
+        except (CalendarEventNotFound, CalendarOccurrenceNotFound) as error:
+            raise ApiProblem(404, "event_not_found", "Событие не найдено") from error
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.put("/{event_id}/reminder", operation_id="set_event_reminder")
+    def set_event_reminder(
+        workspace_id: UUID,
+        event_id: UUID,
+        payload: EventReminder,
+        response: Response,
+        original_starts_at: UtcDateTime | None = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> EventReminder:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            result = service().reminder(workspace_id, actor, event_id, original_starts_at, payload)
+        except (CalendarEventNotFound, CalendarOccurrenceNotFound) as error:
+            raise ApiProblem(404, "event_not_found", "Событие не найдено") from error
+        except EventReminderTimeInPast as error:
+            raise ApiProblem(
+                422, "reminder_in_past", "Выберите время напоминания, которое ещё не наступило"
+            ) from error
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @router.get("", operation_id="list_calendar_events", responses=problem_responses(400))
     def list_events(

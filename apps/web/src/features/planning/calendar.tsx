@@ -81,7 +81,7 @@ function CalendarContent({ workspaceId, canEdit, detailsWidth, onResize, calenda
         empty: !events.loading && !events.error && events.events.length === 0,
         move: (entry, day) => void events.move(entry, day) }}
       detailsWidth={detailsWidth} onResize={onResize} />
-    {dialog && <CalendarEventDialog entry={dialog.entry} day={calendar.anchor} canEdit={canEdit}
+    {dialog && <CalendarEventDialog entry={dialog.entry} workspaceId={workspaceId} day={calendar.anchor} canEdit={canEdit}
       onClose={close} onSave={events.save} onSaveOccurrence={events.saveOccurrence} onSaveFuture={events.saveFuture} />}
   </div>;
 }

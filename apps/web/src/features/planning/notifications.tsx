@@ -31,7 +31,7 @@ export function Notifications({ workspaceId }: { workspaceId: string }) {
       if (pending.signal.aborted) return;
       setPage((current) => ({
         ...next,
-        items: after && current ? [...new Map([...current.items, ...next.items].map((item) => [item.task_id, item])).values()] : next.items,
+        items: after && current ? [...new Map([...current.items, ...next.items].map((item) => [item.id, item])).values()] : next.items,
       }));
     } catch (failure) {
       if (!pending.signal.aborted) setError(workspaceErrorMessage(failure));
@@ -55,9 +55,9 @@ export function Notifications({ workspaceId }: { workspaceId: string }) {
       {error && <p role="alert">{error}</p>}
       {!loading && !error && !page?.items.length && <p>Пока нет уведомлений.</p>}
       {page?.items.length ? <ul className={styles.items}>
-        {page.items.map((item) => <li key={item.task_id}>
+        {page.items.map((item) => <li key={item.id}>
           <strong>{item.title}</strong>
-          <p>Напоминание о задаче · <time dateTime={item.scheduled_at}>{formatTime.format(new Date(item.scheduled_at))}</time></p>
+          <p>{item.event_id ? "Напоминание о событии" : "Напоминание о задаче"} · <time dateTime={item.scheduled_at}>{formatTime.format(new Date(item.scheduled_at))}</time></p>
         </li>)}
       </ul> : null}
       <div className={styles.actions}>
