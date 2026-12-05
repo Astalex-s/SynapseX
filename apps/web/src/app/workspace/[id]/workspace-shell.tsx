@@ -9,6 +9,7 @@ import { TaskList } from "../../../features/planning/today";
 import { Calendar } from "../../../features/planning/calendar";
 import { FocusTimer } from "../../../features/planning/focus-timer";
 import { Notifications } from "../../../features/planning/notifications";
+import { Orders } from "../../../features/crm/orders";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import { PaneDivider } from "../../../shared/pane-divider";
 import styles from "./workspace.module.css";
@@ -303,6 +304,8 @@ export function WorkspaceShell({ id }: { id: string }) {
               detailsWidth={detailsWidth} onResize={(width, commit) => resizePane("detailsWidth", width, commit)} />
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
+          ) : current === "clients" ? (
+            <Orders key={id} workspaceId={id} canEdit={workspace.canEdit} />
           ) : (
             <p className={styles.muted}>Раздел пока недоступен.</p>
           )}

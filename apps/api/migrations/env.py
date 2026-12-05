@@ -2,12 +2,15 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from synapsex.identity.database import database_url
+from synapsex.modules.crm.schema import orders
 from synapsex.modules.notifications.schema import task_reminders
 from synapsex.modules.planning.schema import inbox_items
 from synapsex.modules.security.schema import audit_events
 
 metadata = list(
-    dict.fromkeys((inbox_items.metadata, audit_events.metadata, task_reminders.metadata))
+    dict.fromkeys(
+        (orders.metadata, inbox_items.metadata, audit_events.metadata, task_reminders.metadata)
+    )
 )
 
 migration_url = database_url("SYNAPSEX_MIGRATION_")

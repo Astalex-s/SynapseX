@@ -1,0 +1,159 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Response
+
+from synapsex.api_contract import ApiProblem, problem_responses
+from synapsex.identity.router import CsrfHeader, OriginHeader, SessionCookie
+from synapsex.identity.service import IdentityService
+from synapsex.modules.planning.inbox import IdempotencyConflict, VersionConflict
+from synapsex.modules.planning.router import (
+    MAX_DATABASE_VERSION,
+    VERSION_HEADERS,
+    IdempotencyKey,
+    IfMatch,
+    PageLimit,
+    authorize_workspace,
+    read_version_tag,
+)
+
+from .orders import (
+    InvalidOrderCursor,
+    Order,
+    OrderHistory,
+    OrderInput,
+    OrderNotFound,
+    OrderPage,
+    OrderService,
+    OrderStatus,
+)
+
+
+def versioned(response: Response, order: Order) -> Order:
+    response.headers["ETag"] = f'"{order.version}"'
+    response.headers["Cache-Control"] = "no-store"
+    return order
+
+
+def missing_order() -> ApiProblem:
+    return ApiProblem(404, "order_not_found", "Заказ не найден")
+
+
+def order_router(
+    identity: IdentityService | None, orders: OrderService | None, origin: str
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/workspaces/{workspace_id}/orders",
+        tags=["orders"],
+        responses=problem_responses(401, 403, 404, 422, 503),
+    )
+
+    def service() -> OrderService:
+        if orders is None:
+            raise ApiProblem(503, "orders_unavailable", "Реестр заказов недоступен")
+        return orders
+
+    @router.get("", operation_id="list_orders", responses=problem_responses(400))
+    def list_orders(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        search: Annotated[str, Query(max_length=100)] = "",
+        platform: Annotated[str, Query(max_length=80)] = "",
+        status: OrderStatus | None = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> OrderPage:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().list(
+                workspace_id, search.strip(), status, platform.strip(), after, limit
+            )
+        except InvalidOrderCursor as error:
+            raise ApiProblem(400, "order_cursor_expired", "Обновите список заказов") from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    @router.post(
+        "",
+        operation_id="create_order",
+        status_code=201,
+        responses={**problem_responses(409), 201: {"headers": VERSION_HEADERS}},
+    )
+    def create_order(
+        workspace_id: UUID,
+        payload: OrderInput,
+        key: IdempotencyKey,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Order:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            created = service().create(workspace_id, actor, key, payload)
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "idempotency_conflict", "Этот запрос уже создал другой заказ"
+            ) from error
+        return versioned(response, created)
+
+    @router.get(
+        "/{order_id}", operation_id="get_order", responses={200: {"headers": VERSION_HEADERS}}
+    )
+    def get_order(
+        workspace_id: UUID,
+        order_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> Order:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            return versioned(response, service().get(workspace_id, order_id))
+        except OrderNotFound as error:
+            raise missing_order() from error
+
+    @router.patch(
+        "/{order_id}",
+        operation_id="update_order",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def update_order(
+        workspace_id: UUID,
+        order_id: UUID,
+        payload: OrderInput,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Order:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            changed = service().change(
+                workspace_id, actor, order_id, read_version_tag(if_match), payload
+            )
+        except OrderNotFound as error:
+            raise missing_order() from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Заказ уже изменился") from error
+        return versioned(response, changed)
+
+    @router.get("/{order_id}/history", operation_id="list_order_status_history")
+    def order_history(
+        workspace_id: UUID,
+        order_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: Annotated[int | None, Query(ge=1, le=MAX_DATABASE_VERSION)] = None,
+        limit: PageLimit = 25,
+    ) -> OrderHistory:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().history(workspace_id, order_id, after, limit)
+        except OrderNotFound as error:
+            raise missing_order() from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    return router

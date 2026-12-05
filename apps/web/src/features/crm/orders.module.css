@@ -1,0 +1,22 @@
+.registry { display: grid; grid-template-rows: auto minmax(0, 1fr); min-block-size: 0; gap: 8px; }
+.toolbar, .filters, .dialogHead { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.toolbar, .dialogHead { justify-content: space-between; }
+.filters label, .fields label { display: grid; gap: 4px; min-inline-size: 0; }
+.filters input, .filters select { min-block-size: 38px; max-inline-size: 100%; }
+.results { overflow: auto; overscroll-behavior: contain; min-inline-size: 0; min-block-size: 0; }
+.table { inline-size: 100%; border-collapse: collapse; }
+.table td, .table th { text-align: start; padding: 6px; border-block-end: 1px solid var(--rule); overflow-wrap: anywhere; }
+.table td button { text-align: start; overflow-wrap: anywhere; }
+.rows { display: none; margin: 0; padding: 0; list-style: none; }
+.rows[data-compact="true"] { display: block; }
+.rows li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px; border-block-end: 1px solid var(--rule); overflow-wrap: anywhere; }
+.rows li button { text-align: start; overflow-wrap: anywhere; }
+.rows span, .rows time { color: var(--muted); }
+.dialogHead { align-items: center; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; }
+.results { container-type: inline-size; }
+@container (max-width: 620px) {
+  .table { display: none; }
+  .rows { display: block; }
+  .rows li button { inline-size: 100%; }
+}
