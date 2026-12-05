@@ -40,6 +40,15 @@ from .calendar_events import (
     InvalidSeriesBoundary,
     OccurrenceChange,
 )
+from .focus import (
+    FocusCommand,
+    FocusService,
+    FocusSession,
+    FocusSessionNotFound,
+    FocusStart,
+    FocusTaskNotFound,
+    InvalidFocusTransition,
+)
 from .inbox import (
     IdempotencyConflict,
     InboxItem,
@@ -106,7 +115,9 @@ def read_version_tag(value: str | None) -> int:
     return int(match[1])
 
 
-def with_version[T: InboxItem | Task | CalendarEvent](response: Response, item: T) -> T:
+def with_version[T: InboxItem | Task | CalendarEvent | FocusSession](
+    response: Response, item: T
+) -> T:
     response.headers["ETag"] = f'"{item.version}"'
     response.headers["Cache-Control"] = "no-store"
     return item
@@ -272,6 +283,92 @@ class TaskBatchResult(BaseModel):
 
 def archived_task_problem() -> ApiProblem:
     return ApiProblem(409, "task_archived", "Восстановите задачу перед редактированием")
+
+
+def focus_router(
+    identity: IdentityService | None, focus: FocusService | None, origin: str
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/workspaces/{workspace_id}/focus",
+        tags=["focus"],
+        responses=problem_responses(401, 403, 404, 422, 503),
+    )
+
+    def service() -> FocusService:
+        if focus is None:
+            raise ApiProblem(503, "focus_unavailable", "Таймер недоступен")
+        return focus
+
+    @router.get("", operation_id="get_focus_session")
+    def latest(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> FocusSession | None:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        current = service().latest(workspace_id, actor)
+        response.headers["Cache-Control"] = "no-store"
+        return with_version(response, current) if current else None
+
+    @router.post(
+        "",
+        operation_id="start_focus_session",
+        status_code=201,
+        responses={**problem_responses(409), 201: {"headers": VERSION_HEADERS}},
+    )
+    def start_focus(
+        workspace_id: UUID,
+        payload: FocusStart,
+        key: IdempotencyKey,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> FocusSession:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            current = service().start(workspace_id, actor, key, payload)
+        except FocusTaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Открытая задача не найдена") from error
+        except InvalidFocusTransition as error:
+            raise ApiProblem(
+                409, "focus_already_active", "Сначала завершите текущую сессию"
+            ) from error
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "idempotency_conflict", "Этот запрос уже создал другую сессию"
+            ) from error
+        return with_version(response, current)
+
+    @router.patch(
+        "/{session_id}",
+        operation_id="change_focus_session",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def change_focus(
+        workspace_id: UUID,
+        session_id: UUID,
+        payload: FocusCommand,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> FocusSession:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            current = service().change(
+                workspace_id, actor, session_id, read_version_tag(if_match), payload.action
+            )
+        except FocusSessionNotFound as error:
+            raise ApiProblem(404, "focus_not_found", "Сессия не найдена") from error
+        except (InvalidFocusTransition, VersionConflict) as error:
+            raise ApiProblem(
+                409, "focus_state_conflict", "Таймер изменился. Обновите состояние"
+            ) from error
+        return with_version(response, current)
+
+    return router
 
 
 def reminder_router(
@@ -636,10 +733,11 @@ def task_router(
         cookie: SessionCookie = None,
         after: UUID | None = None,
         limit: PageLimit = 25,
+        open_only: bool = False,
     ) -> TaskOptions:
         authorize_workspace(identity, workspace_id, cookie, origin)
         response.headers["Cache-Control"] = "no-store"
-        return service().options(workspace_id, after, limit)
+        return service().options(workspace_id, after, limit, open_only=open_only)
 
     @router.get("/tasks", operation_id="list_tasks", responses=problem_responses(400))
     def list_tasks(

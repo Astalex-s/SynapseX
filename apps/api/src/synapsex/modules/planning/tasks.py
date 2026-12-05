@@ -262,8 +262,12 @@ class TaskService:
         with self.engine.connect() as connection:
             return load_task(connection, scope, task_id)
 
-    def options(self, scope: UUID, after: UUID | None, limit: int) -> TaskOptions:
+    def options(
+        self, scope: UUID, after: UUID | None, limit: int, *, open_only: bool = False
+    ) -> TaskOptions:
         query = select(tasks.c.id, tasks.c.title).where(tasks.c.workspace_id == scope)
+        if open_only:
+            query = query.where(tasks.c.status == "open", tasks.c.archived_at.is_(None))
         if after is not None:
             query = query.where(tasks.c.id > after)
         with self.engine.connect() as connection:

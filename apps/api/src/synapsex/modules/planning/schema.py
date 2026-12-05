@@ -169,3 +169,51 @@ task_tags = Table(
     CheckConstraint("char_length(tag) BETWEEN 1 AND 32", name="task_tag_length"),
     Index("ix_task_tags_lookup", "workspace_id", "tag", "task_id"),
 )
+
+focus_sessions = Table(
+    "focus_sessions",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("workspace_id", Uuid, ForeignKey("workspaces.id"), nullable=False),
+    Column("user_id", Uuid, ForeignKey("users.id"), nullable=False),
+    Column("task_id", Uuid),
+    Column("kind", Text, nullable=False),
+    Column("planned_seconds", Integer, nullable=False),
+    Column("elapsed_ms", Integer, nullable=False, server_default=text("0")),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("active_since", DateTime(timezone=True)),
+    Column("ended_at", DateTime(timezone=True)),
+    Column("version", BigInteger, nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "task_id"],
+        ["tasks.workspace_id", "tasks.id"],
+        name="fk_focus_task",
+    ),
+    CheckConstraint(
+        "kind IN ('focus', 'break') AND (kind = 'focus' OR task_id IS NULL)", name="focus_kind"
+    ),
+    CheckConstraint(
+        "planned_seconds BETWEEN 60 AND 10800 AND elapsed_ms BETWEEN 0 AND planned_seconds * 1000",
+        name="focus_duration",
+    ),
+    CheckConstraint(
+        "version > 0 AND (ended_at IS NULL "
+        "OR (active_since IS NULL AND ended_at >= started_at)) "
+        "AND (active_since IS NULL OR active_since >= started_at)",
+        name="focus_state",
+    ),
+)
+Index(
+    "uq_focus_active_person",
+    focus_sessions.c.workspace_id,
+    focus_sessions.c.user_id,
+    unique=True,
+    postgresql_where=focus_sessions.c.ended_at.is_(None),
+)
+Index(
+    "ix_focus_history",
+    focus_sessions.c.workspace_id,
+    focus_sessions.c.user_id,
+    focus_sessions.c.started_at,
+    focus_sessions.c.id,
+)

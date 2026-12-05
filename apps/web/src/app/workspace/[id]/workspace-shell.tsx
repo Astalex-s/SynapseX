@@ -7,6 +7,7 @@ import { createInboxItem, type InboxKind } from "../../../features/inbox/api";
 import { InboxList } from "../../../features/inbox/inbox-list";
 import { TaskList } from "../../../features/planning/today";
 import { Calendar } from "../../../features/planning/calendar";
+import { FocusTimer } from "../../../features/planning/focus-timer";
 import { Notifications } from "../../../features/planning/notifications";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import { PaneDivider } from "../../../shared/pane-divider";
@@ -261,6 +262,7 @@ export function WorkspaceShell({ id }: { id: string }) {
               <span aria-hidden="true">⌕</span> Поиск <kbd>Ctrl K</kbd>
             </button>
             <Notifications key={id} workspaceId={id} />
+            {workspace.canEdit && <FocusTimer key={`focus:${id}`} workspaceId={id} />}
             {workspace.canEdit && <button type="button" className={styles.toolbarButton} onClick={() => quickCreate.current?.showModal()}>+ Добавить</button>}
           </div>
         </header>
