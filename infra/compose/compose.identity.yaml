@@ -10,6 +10,20 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  reminders:
+    build:
+      context: ../../apps/api
+    command: ["/app/.venv/bin/python", "-m", "synapsex.modules.notifications.worker"]
+    environment:
+      SYNAPSEX_DB_HOST: db
+      SYNAPSEX_DB_NAME: synapsex
+      SYNAPSEX_DB_USER: synapsex_runtime
+      SYNAPSEX_DB_PASSWORD_FILE: /run/secrets/db_runtime_password
+    secrets: [db_runtime_password]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
   db:
     image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:

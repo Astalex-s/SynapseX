@@ -21,7 +21,7 @@ export async function json<T>(url: string, options?: RequestInit): Promise<T> {
   return response.json();
 }
 
-export async function write<T>(url: string, body: object | undefined, method: "POST" | "PATCH", headers: Record<string, string> = {}) {
+export async function write<T>(url: string, body: object | undefined, method: "POST" | "PATCH" | "PUT", headers: Record<string, string> = {}) {
   const session = await json<components["schemas"]["SessionInfo"]>("/api/v1/session");
   return json<T>(url, {
     method,

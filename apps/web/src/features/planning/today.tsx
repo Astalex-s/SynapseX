@@ -8,6 +8,7 @@ import { priorities, TaskEditor } from "./task-editor";
 import { PaneDivider } from "../../shared/pane-divider";
 import { IconAction } from "../../shared/icon-action";
 import { CalendarGrid, type CalendarEventGrid } from "./calendar-grid";
+import { TaskReminder } from "./task-reminder";
 import { localDay, type CalendarSelection } from "./calendar-dates";
 
 type Task = components["schemas"]["Task"];
@@ -42,6 +43,7 @@ function TaskDetails({ task, change, disabled, onSaved }: {
   const [date, setDate] = useState(task.due_date ?? "");
   const [scheduling, setScheduling] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
 
   function schedule(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -73,11 +75,15 @@ function TaskDetails({ task, change, disabled, onSaved }: {
         status: task.status === "open" ? "completed" : "open", due_date: task.due_date ?? null,
       })} />
       <IconAction icon="date" label="Перенести" disabled={disabled} aria-expanded={scheduling} onClick={() => setScheduling(!scheduling)} />
+      {task.status === "open" && <IconAction icon="bell" label="Напоминание о задаче" disabled={disabled}
+        aria-expanded={reminderOpen} onClick={() => setReminderOpen(!reminderOpen)} />}
     </div>}
     {scheduling && <form onSubmit={schedule} className={styles.actions}>
       <label>Срок <input type="date" disabled={disabled} value={date} onChange={(event) => setDate(event.target.value)} /></label>
       <button disabled={disabled}>Сохранить срок</button>
     </form>}
+    {reminderOpen && change && !editing && task.status === "open" &&
+      <TaskReminder workspaceId={task.workspace_id} taskId={task.id} />}
   </div>;
 }
 

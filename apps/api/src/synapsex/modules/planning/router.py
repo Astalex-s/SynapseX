@@ -16,6 +16,15 @@ from synapsex.identity.router import (
     require_session,
 )
 from synapsex.identity.service import IdentityService
+from synapsex.modules.notifications.reminders import (
+    NotificationCursorExpired,
+    NotificationPage,
+    ReminderService,
+    ReminderTaskClosed,
+    ReminderTaskNotFound,
+    ReminderTime,
+    ReminderTimeInPast,
+)
 
 from .calendar_events import (
     CalendarEvent,
@@ -261,6 +270,86 @@ class TaskBatchResult(BaseModel):
 
 def archived_task_problem() -> ApiProblem:
     return ApiProblem(409, "task_archived", "Восстановите задачу перед редактированием")
+
+
+def reminder_router(
+    identity: IdentityService | None, reminders: ReminderService | None, origin: str
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/v1/workspaces/{workspace_id}",
+        tags=["reminders"],
+        responses=problem_responses(401, 403, 404, 422, 503),
+    )
+
+    def service() -> ReminderService:
+        if reminders is None:
+            raise ApiProblem(503, "reminders_unavailable", "Напоминания недоступны")
+        return reminders
+
+    @router.get("/tasks/{task_id}/reminder", operation_id="get_task_reminder")
+    def get_reminder(
+        workspace_id: UUID,
+        task_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> ReminderTime:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            reminder = service().get(workspace_id, actor, task_id)
+        except ReminderTaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
+        response.headers["Cache-Control"] = "no-store"
+        return reminder
+
+    @router.put(
+        "/tasks/{task_id}/reminder",
+        operation_id="set_task_reminder",
+        responses=problem_responses(409),
+    )
+    def set_reminder(
+        workspace_id: UUID,
+        task_id: UUID,
+        payload: ReminderTime,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> ReminderTime:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            reminder = service().schedule(workspace_id, actor, task_id, payload.scheduled_at)
+        except ReminderTaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
+        except ReminderTaskClosed as error:
+            raise ApiProblem(
+                409, "task_closed", "Напоминание доступно для открытой задачи"
+            ) from error
+        except ReminderTimeInPast as error:
+            raise ApiProblem(422, "reminder_in_past", "Выберите будущее время") from error
+        response.headers["Cache-Control"] = "no-store"
+        return reminder
+
+    @router.get(
+        "/notifications", operation_id="list_notifications", responses=problem_responses(400)
+    )
+    def notifications(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> NotificationPage:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().notifications(workspace_id, actor, after, limit)
+        except NotificationCursorExpired as error:
+            raise ApiProblem(
+                400, "notification_cursor_expired", "Обновите список уведомлений"
+            ) from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    return router
 
 
 def calendar_event_router(

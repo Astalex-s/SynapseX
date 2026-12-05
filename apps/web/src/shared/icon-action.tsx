@@ -16,6 +16,7 @@ const icons = {
   inspect: <path d="M5 4h14v16H5zM9 8h6m-6 4h6m-6 4h4" />,
   previous: <path d="m15 6-6 6 6 6" />,
   next: <path d="m9 6 6 6-6 6" />,
+  bell: <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0" />,
 } as const;
 
 export function IconAction({ icon, label, ...button }: ButtonHTMLAttributes<HTMLButtonElement> & {
