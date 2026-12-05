@@ -5,6 +5,7 @@ import type { components } from "@synapsex/api-client";
 import { IconAction } from "../../shared/icon-action";
 import styles from "../../shared/record-list.module.css";
 import { json, workspaceErrorMessage, write } from "../../shared/workspace-api";
+import { FocusHistory } from "./focus-history";
 
 type Session = components["schemas"]["FocusSession"];
 type Start = components["schemas"]["FocusStart"];
@@ -31,6 +32,7 @@ export function FocusTimer({ workspaceId }: { workspaceId: string }) {
   const [optionsBusy, setOptionsBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [error, setError] = useState("");
   const root = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`;
   const url = `${root}/focus`;
@@ -132,6 +134,7 @@ export function FocusTimer({ workspaceId }: { workspaceId: string }) {
     }} />
     <dialog ref={dialog} aria-labelledby="workspace-focus" onClose={() => {
       setOpened(false);
+      setHistoryOpen(false);
       trigger.current?.focus();
     }}>
       <h2 id="workspace-focus">Фокус и Pomodoro</h2>
@@ -141,7 +144,7 @@ export function FocusTimer({ workspaceId }: { workspaceId: string }) {
         <p>{session.kind === "focus" ? "Фокус" : "Перерыв"}{session.task_title && ` · ${session.task_title}`}</p>
         <p role="timer" aria-label="Оставшееся время"><strong>{clockText(remaining)}</strong></p>
         <p role="status">{active ? session.status === "paused" ? "На паузе" : "Идёт отсчёт" :
-          `Сессия завершена. Фактическое время ${clockText(Math.floor(used / 1000))}.`}</p>
+          `Сессия завершена. Фактическое время ${clockText(session.corrected_seconds ?? Math.floor(used / 1000))}.`}</p>
       </>}
       {active && <div className={styles.actions}>
         {session?.status === "paused"
@@ -171,8 +174,12 @@ export function FocusTimer({ workspaceId }: { workspaceId: string }) {
       </form>}
       <div className={styles.actions}>
         <button type="button" disabled={busy} onClick={() => void load()}>Обновить состояние</button>
+        <button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>История сессий</button>
         <button type="button" onClick={() => dialog.current?.close()}>Закрыть</button>
       </div>
+      {historyOpen && <FocusHistory url={url} onChanged={(updated) => {
+        if (updated.id === session?.id) show(updated);
+      }} />}
     </dialog>
   </>;
 }

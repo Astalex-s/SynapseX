@@ -15,7 +15,7 @@ from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.planning.focus import FocusService
 from synapsex.modules.planning.router import focus_router
-from synapsex.modules.planning.schema import focus_sessions, tasks
+from synapsex.modules.planning.schema import focus_corrections, focus_sessions, tasks
 
 ORIGIN = "https://synapsex.test"
 PASSWORD = "synthetic-only-focus-test-password"
@@ -130,6 +130,14 @@ def test_personal_focus_timer_uses_server_clock_and_survives_reload() -> None:
             paused = left.patch(url, json={"action": "pause"}, headers={**auth, "If-Match": '"1"'})
             assert paused.status_code == 200 and paused.headers["ETag"] == '"2"'
             assert paused.json()["status"] == "paused"
+            assert (
+                left.patch(
+                    f"{url}/corrections",
+                    json={"seconds": 50},
+                    headers={**auth, "If-Match": '"2"'},
+                ).status_code
+                == 409
+            )
             assert 12_000 <= paused.json()["elapsed_ms"] < 15_000
             assert left.get(base).json() == paused.json()
             assert (
@@ -169,6 +177,52 @@ def test_personal_focus_timer_uses_server_clock_and_survives_reload() -> None:
                 )
             expired = left.get(base).json()
             assert expired["status"] == "finished" and expired["elapsed_ms"] == 60_000
+            assert str(next_key) in [
+                item["id"] for item in left.get(f"{base}/history").json()["items"]
+            ]
+            corrections_url = f"{base}/{next_key}/corrections"
+            correction_headers = {**auth, "If-Match": '"1"'}
+            assert right.get(corrections_url).status_code == 404
+            assert right.get(f"{base}/history").json()["items"] == []
+            assert (
+                left.patch(
+                    corrections_url, json={"seconds": 80}, headers=correction_headers
+                ).status_code
+                == 200
+            )
+            assert (
+                left.patch(
+                    corrections_url, json={"seconds": 80}, headers=correction_headers
+                ).headers["ETag"]
+                == '"2"'
+            )
+            assert (
+                left.patch(
+                    corrections_url, json={"seconds": 81}, headers=correction_headers
+                ).status_code
+                == 409
+            )
+            corrected = left.get(f"{base}/{next_key}").json()
+            assert corrected["corrected_seconds"] == 80 and corrected["elapsed_ms"] == 60_000
+            assert (
+                left.patch(
+                    corrections_url,
+                    json={"seconds": 0},
+                    headers={**auth, "If-Match": '"2"'},
+                ).status_code
+                == 200
+            )
+            journal = left.get(corrections_url, params={"limit": 1}).json()
+            assert journal["next_cursor"] == 3
+            assert journal["items"][0]["previous_ms"] == 80_000
+            assert journal["items"][0]["corrected_seconds"] == 0
+            previous = left.get(corrections_url, params={"after": journal["next_cursor"]}).json()
+            assert len(previous["items"]) == 1
+            assert previous["items"][0]["previous_ms"] == 60_000
+            assert previous["items"][0]["corrected_seconds"] == 80
+            first = left.get(f"{base}/history", params={"limit": 1}).json()
+            second = left.get(f"{base}/history", params={"after": first["next_cursor"]}).json()
+            assert {first["items"][0]["id"], second["items"][0]["id"]} == {str(key), str(next_key)}
             assert (
                 left.post(
                     base, json=start, headers={**auth, "Idempotency-Key": str(uuid4())}
@@ -177,6 +231,9 @@ def test_personal_focus_timer_uses_server_clock_and_survives_reload() -> None:
             )
     finally:
         with owner.begin() as connection:
+            connection.execute(
+                delete(focus_corrections).where(focus_corrections.c.workspace_id == scope)
+            )
             connection.execute(delete(focus_sessions).where(focus_sessions.c.workspace_id == scope))
             connection.execute(delete(tasks).where(tasks.c.workspace_id == scope))
             connection.execute(

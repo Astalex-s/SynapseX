@@ -3,13 +3,13 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Connection, Engine, and_, func, select, update
+from sqlalchemy import Connection, Engine, and_, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from synapsex.api_contract import UtcDateTime
 
 from .inbox import IdempotencyConflict, VersionConflict
-from .schema import focus_sessions, tasks
+from .schema import focus_corrections, focus_sessions, tasks
 
 FocusKind = Literal["focus", "break"]
 FocusStatus = Literal["running", "paused", "finished"]
@@ -42,9 +42,32 @@ class FocusSession(BaseModel):
     status: FocusStatus
     planned_seconds: int
     elapsed_ms: int
+    corrected_seconds: int | None = None
     started_at: UtcDateTime
     ended_at: UtcDateTime | None
     version: int
+
+
+class FocusHistory(BaseModel):
+    items: list[FocusSession]
+    next_cursor: UUID | None
+
+
+class FocusCorrectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seconds: Annotated[int, Field(strict=True, ge=0, le=86_400)]
+
+
+class FocusCorrection(BaseModel):
+    version: int
+    previous_ms: int
+    corrected_seconds: int
+    changed_at: UtcDateTime
+
+
+class FocusCorrectionPage(BaseModel):
+    items: list[FocusCorrection]
+    next_cursor: int | None
 
 
 class FocusClock(BaseModel):
@@ -83,7 +106,12 @@ class InvalidFocusTransition(Exception):
     pass
 
 
+class InvalidFocusCursor(Exception):
+    pass
+
+
 focus = focus_sessions.c
+correction = focus_corrections.c
 session_query = select(focus_sessions, tasks.c.title.label("task_title")).join_from(
     focus_sessions,
     tasks,
@@ -117,6 +145,23 @@ class FocusService:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
+    def get(self, scope: UUID, actor: UUID, session_id: UUID) -> FocusSession:
+        with self.engine.connect() as connection:
+            row = (
+                connection.execute(
+                    session_query.where(
+                        focus.workspace_id == scope,
+                        focus.user_id == actor,
+                        focus.id == session_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise FocusSessionNotFound
+            return snapshot(dict(row), database_now(connection))
+
     def latest(self, scope: UUID, actor: UUID) -> FocusSession | None:
         with self.engine.connect() as connection:
             row = (
@@ -131,6 +176,145 @@ class FocusService:
                 .one_or_none()
             )
             return snapshot(dict(row), database_now(connection)) if row is not None else None
+
+    def history(self, scope: UUID, actor: UUID, after: UUID | None, limit: int) -> FocusHistory:
+        with self.engine.connect() as connection:
+            now = database_now(connection)
+            # A timer can expire with the browser closed and before any write finalizes its row.
+            finished = or_(
+                focus.ended_at.is_not(None),
+                focus.active_since
+                + (focus.planned_seconds * 1000 - focus.elapsed_ms)
+                * literal(timedelta(milliseconds=1))
+                <= now,
+            )
+            query = session_query.where(
+                focus.workspace_id == scope, focus.user_id == actor, finished
+            )
+            if after is not None:
+                anchor = connection.execute(
+                    select(focus.started_at).where(
+                        focus.workspace_id == scope,
+                        focus.user_id == actor,
+                        focus.id == after,
+                        finished,
+                    )
+                ).scalar_one_or_none()
+                if anchor is None:
+                    raise InvalidFocusCursor
+                query = query.where(
+                    tuple_(focus.started_at, focus.id) < tuple_(literal(anchor), literal(after))
+                )
+            rows = (
+                connection.execute(
+                    query.order_by(focus.started_at.desc(), focus.id.desc()).limit(limit + 1)
+                )
+                .mappings()
+                .all()
+            )
+            return FocusHistory(
+                items=[snapshot(dict(row), now) for row in rows[:limit]],
+                next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None,
+            )
+
+    def corrections(
+        self,
+        scope: UUID,
+        actor: UUID,
+        session_id: UUID,
+        after: int | None,
+        limit: int,
+    ) -> FocusCorrectionPage:
+        with self.engine.connect() as connection:
+            exists = connection.execute(
+                select(focus.id).where(
+                    focus.workspace_id == scope,
+                    focus.user_id == actor,
+                    focus.id == session_id,
+                )
+            ).scalar_one_or_none()
+            if exists is None:
+                raise FocusSessionNotFound
+            query = select(focus_corrections).where(
+                correction.workspace_id == scope,
+                correction.user_id == actor,
+                correction.session_id == session_id,
+            )
+            if after is not None:
+                query = query.where(correction.version < after)
+            rows = (
+                connection.execute(query.order_by(correction.version.desc()).limit(limit + 1))
+                .mappings()
+                .all()
+            )
+            return FocusCorrectionPage(
+                items=[FocusCorrection.model_validate(dict(row)) for row in rows[:limit]],
+                next_cursor=rows[limit - 1]["version"] if len(rows) > limit else None,
+            )
+
+    def correct(
+        self,
+        scope: UUID,
+        actor: UUID,
+        session_id: UUID,
+        version: int,
+        seconds: int,
+    ) -> FocusSession:
+        owned = (focus.workspace_id == scope, focus.user_id == actor, focus.id == session_id)
+        with self.engine.begin() as connection:
+            row = (
+                connection.execute(session_query.where(*owned).with_for_update(of=focus_sessions))
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise FocusSessionNotFound
+            now = database_now(connection)
+            current = snapshot(dict(row), now)
+            if current.version != version:
+                # The next version with this correction is a retry of an already saved value.
+                if current.version == version + 1 and current.corrected_seconds == seconds:
+                    return current
+                raise VersionConflict
+            if current.ended_at is None:
+                raise InvalidFocusTransition
+            previous = (
+                current.elapsed_ms
+                if current.corrected_seconds is None
+                else current.corrected_seconds * 1000
+            )
+            if previous == seconds * 1000:
+                return current
+            # Closing a naturally expired row here preserves the measured time and avoids
+            # a later start re-finalizing this corrected session.
+            changed = (
+                connection.execute(
+                    update(focus_sessions)
+                    .where(*owned)
+                    .values(
+                        active_since=None,
+                        ended_at=current.ended_at,
+                        elapsed_ms=current.elapsed_ms,
+                        corrected_seconds=seconds,
+                        version=focus.version + 1,
+                    )
+                    .returning(focus_sessions)
+                )
+                .mappings()
+                .one()
+            )
+            connection.execute(
+                insert(focus_corrections).values(
+                    workspace_id=scope,
+                    user_id=actor,
+                    session_id=session_id,
+                    version=changed["version"],
+                    previous_ms=previous,
+                    corrected_seconds=seconds,
+                    changed_at=now,
+                )
+            )
+            return snapshot({**changed, "task_title": current.task_title}, now)
 
     def start(self, scope: UUID, actor: UUID, key: UUID, payload: FocusStart) -> FocusSession:
         owned = (focus.workspace_id == scope, focus.user_id == actor)

@@ -180,10 +180,13 @@ focus_sessions = Table(
     Column("kind", Text, nullable=False),
     Column("planned_seconds", Integer, nullable=False),
     Column("elapsed_ms", Integer, nullable=False, server_default=text("0")),
+    Column("corrected_seconds", Integer),
     Column("started_at", DateTime(timezone=True), nullable=False),
     Column("active_since", DateTime(timezone=True)),
     Column("ended_at", DateTime(timezone=True)),
     Column("version", BigInteger, nullable=False),
+    UniqueConstraint("workspace_id", "user_id", "id", name="uq_focus_person_session"),
+    CheckConstraint("corrected_seconds BETWEEN 0 AND 86400", name="focus_corrected_duration"),
     ForeignKeyConstraint(
         ["workspace_id", "task_id"],
         ["tasks.workspace_id", "tasks.id"],
@@ -216,4 +219,21 @@ Index(
     focus_sessions.c.user_id,
     focus_sessions.c.started_at,
     focus_sessions.c.id,
+)
+
+focus_corrections = Table(
+    "focus_corrections",
+    metadata,
+    Column("workspace_id", Uuid, primary_key=True),
+    Column("user_id", Uuid, primary_key=True),
+    Column("session_id", Uuid, primary_key=True),
+    Column("version", BigInteger, primary_key=True),
+    Column("previous_ms", BigInteger, nullable=False),
+    Column("corrected_seconds", Integer, nullable=False),
+    Column("changed_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "user_id", "session_id"],
+        ["focus_sessions.workspace_id", "focus_sessions.user_id", "focus_sessions.id"],
+        name="fk_focus_correction_session",
+    ),
 )

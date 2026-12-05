@@ -42,11 +42,15 @@ from .calendar_events import (
 )
 from .focus import (
     FocusCommand,
+    FocusCorrectionInput,
+    FocusCorrectionPage,
+    FocusHistory,
     FocusService,
     FocusSession,
     FocusSessionNotFound,
     FocusStart,
     FocusTaskNotFound,
+    InvalidFocusCursor,
     InvalidFocusTransition,
 )
 from .inbox import (
@@ -309,6 +313,83 @@ def focus_router(
         current = service().latest(workspace_id, actor)
         response.headers["Cache-Control"] = "no-store"
         return with_version(response, current) if current else None
+
+    @router.get("/history", operation_id="list_focus_history", responses=problem_responses(400))
+    def history(
+        workspace_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> FocusHistory:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().history(workspace_id, actor, after, limit)
+        except InvalidFocusCursor as error:
+            raise ApiProblem(400, "focus_cursor_expired", "Обновите историю сессий") from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    @router.get("/{session_id}", operation_id="get_focus_session_by_id")
+    def get_focus(
+        workspace_id: UUID,
+        session_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> FocusSession:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            current = service().get(workspace_id, actor, session_id)
+        except FocusSessionNotFound as error:
+            raise ApiProblem(404, "focus_not_found", "Сессия не найдена") from error
+        return with_version(response, current)
+
+    @router.get("/{session_id}/corrections", operation_id="list_focus_corrections")
+    def corrections(
+        workspace_id: UUID,
+        session_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: Annotated[int | None, Query(ge=1, le=MAX_DATABASE_VERSION)] = None,
+        limit: PageLimit = 25,
+    ) -> FocusCorrectionPage:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        try:
+            page = service().corrections(workspace_id, actor, session_id, after, limit)
+        except FocusSessionNotFound as error:
+            raise ApiProblem(404, "focus_not_found", "Сессия не найдена") from error
+        response.headers["Cache-Control"] = "no-store"
+        return page
+
+    @router.patch(
+        "/{session_id}/corrections",
+        operation_id="correct_focus_time",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def correct(
+        workspace_id: UUID,
+        session_id: UUID,
+        payload: FocusCorrectionInput,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> FocusSession:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            current = service().correct(
+                workspace_id, actor, session_id, read_version_tag(if_match), payload.seconds
+            )
+        except FocusSessionNotFound as error:
+            raise ApiProblem(404, "focus_not_found", "Сессия не найдена") from error
+        except InvalidFocusTransition as error:
+            raise ApiProblem(409, "focus_not_finished", "Сначала завершите сессию") from error
+        except VersionConflict as error:
+            raise ApiProblem(
+                409, "focus_state_conflict", "Сессия изменилась. Обновите историю"
+            ) from error
+        return with_version(response, current)
 
     @router.post(
         "",
