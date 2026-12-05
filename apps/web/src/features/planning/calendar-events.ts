@@ -96,10 +96,18 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
   }
 
   async function saveOccurrence(entry: CalendarEvent, replacement: EventDetails | null) {
+    await changeSeriesScope(entry, "occurrence", replacement);
+  }
+
+  async function saveFuture(entry: CalendarEvent, replacement: EventInput) {
+    await changeSeriesScope(entry, "future", replacement);
+  }
+
+  async function changeSeriesScope(entry: CalendarEvent, scope: "occurrence" | "future", replacement: EventDetails | null) {
     if (!entry.series) throw new Error("Missing series for occurrence update");
     try {
       await write<CalendarEvent>(
-        `${url}/${entry.series.id}/occurrence`,
+        `${url}/${entry.series.id}/${scope}`,
         { original_starts_at: entry.series.original_starts_at, replacement },
         "PATCH",
         { "If-Match": `"${entry.version}"` },
@@ -108,9 +116,10 @@ export function useCalendarEvents(workspaceId: string, start: string, end: strin
       if (failure instanceof WorkspaceApiError && failure.status === 409) reload();
       throw failure;
     }
-    setStatus(replacement ? "Повтор обновлён." : "Повтор пропущен.");
+    setStatus(scope === "future" ? "Этот и следующие повторы обновлены." :
+      replacement ? "Повтор обновлён." : "Повтор пропущен.");
     reload();
   }
 
-  return { events, after, loading, busy, error, status, reload, more, save, move, saveOccurrence };
+  return { events, after, loading, busy, error, status, reload, more, save, move, saveOccurrence, saveFuture };
 }

@@ -6,6 +6,7 @@ import { eventInstant, localDateTime } from "./event-time";
 import styles from "./calendar.module.css";
 
 type Repeat = NonNullable<EventInput["recurrence"]>["rrule"] | "";
+type EditScope = "occurrence" | "future" | "series";
 
 function eventDraft(source: EventDetails | null, day: string) {
   return {
@@ -15,23 +16,38 @@ function eventDraft(source: EventDetails | null, day: string) {
   };
 }
 
-export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSaveOccurrence }: {
+export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSaveOccurrence, onSaveFuture }: {
   entry: CalendarEvent | null; day: string; canEdit: boolean; onClose: () => void;
   onSave: (payload: EventInput, entry: CalendarEvent | null, key: string) => Promise<void>;
   onSaveOccurrence: (entry: CalendarEvent, replacement: EventDetails | null) => Promise<void>;
+  onSaveFuture: (entry: CalendarEvent, replacement: EventInput) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [scope, setScope] = useState<"occurrence" | "series">("occurrence");
-  const [instanceDraft, setInstanceDraft] = useState(() => eventDraft(entry, day));
-  const [seriesDraft, setSeriesDraft] = useState(() => eventDraft(entry?.series ?? entry, day));
-  const { title, start, end } = scope === "series" ? seriesDraft : instanceDraft;
-  const setDraft = scope === "series" ? setSeriesDraft : setInstanceDraft;
-  const source = scope === "series" ? entry?.series : entry;
+  const [scope, setScope] = useState<EditScope>("occurrence");
+  const series = entry?.series;
+  // A moved occurrence retains its own draft. A split starts from its original slot.
+  const nominal = series ? {
+    title: series.title,
+    starts_at: series.original_starts_at,
+    ends_at: new Date(Date.parse(series.original_starts_at) + Date.parse(series.ends_at) - Date.parse(series.starts_at)).toISOString(),
+  } : null;
+  const sources = { occurrence: entry, future: nominal, series: series ?? entry };
+  const [drafts, setDrafts] = useState(() => ({
+    occurrence: eventDraft(sources.occurrence, day),
+    future: eventDraft(sources.future, day),
+    series: eventDraft(sources.series, day),
+  }));
+  const { title, start, end } = drafts[scope];
+  const setDraft = (draft: ReturnType<typeof eventDraft>) => setDrafts({ ...drafts, [scope]: draft });
+  const source = sources[scope];
   const editOccurrence = Boolean(entry?.series && scope === "occurrence");
-  const [repeat, setRepeat] = useState<Repeat>(
-    entry?.recurrence?.rrule ?? "",
-  );
-  const [until, setUntil] = useState(entry?.recurrence?.until ?? "");
+  const initialRule: { repeat: Repeat; until: string } = {
+    repeat: entry?.recurrence?.rrule ?? "", until: entry?.recurrence?.until ?? "",
+  };
+  const [rules, setRules] = useState({
+    occurrence: initialRule, future: initialRule, series: initialRule,
+  });
+  const { repeat, until } = rules[scope];
   const timeZone = entry?.recurrence?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -60,6 +76,10 @@ export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSa
     const payload: EventInput = { ...details,
       recurrence: repeat ? { rrule: repeat, time_zone: timeZone, until: until || null } : null,
     };
+    if (scope === "future" && entry) {
+      await persist(() => onSaveFuture(entry, payload));
+      return;
+    }
     const fingerprint = JSON.stringify(payload);
     // Keep retries of the same draft on the same creation key after a network failure.
     if (!entry && creation.current?.payload !== fingerprint) {
@@ -90,10 +110,12 @@ export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSa
     </div>
     <form className={styles.eventForm} onSubmit={submit}>
       {entry?.series && canEdit && <label>Применить изменения <select value={scope} disabled={saving} onChange={(event) => {
-        setScope(event.target.value === "series" ? "series" : "occurrence");
+        const value = event.target.value;
+        if (value === "occurrence" || value === "future" || value === "series") setScope(value);
         setError("");
       }}>
         <option value="occurrence">Только этот повтор</option>
+        <option value="future">Этот и следующие повторы</option>
         <option value="series">Вся серия</option>
       </select></label>}
       <label>Название <input required maxLength={200} value={title} readOnly={!canEdit}
@@ -105,7 +127,9 @@ export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSa
       {!editOccurrence && (canEdit || entry?.recurrence) && <label>Повтор <select value={repeat} disabled={saving || !canEdit}
         onChange={(event) => {
           const value = event.target.value;
-          if (value === "" || value === "FREQ=DAILY" || value === "FREQ=WEEKLY") setRepeat(value);
+          if (value === "" || value === "FREQ=DAILY" || value === "FREQ=WEEKLY") {
+            setRules({ ...rules, [scope]: { repeat: value, until } });
+          }
         }}>
         <option value="">Не повторять</option>
         <option value="FREQ=DAILY">Каждый день</option>
@@ -113,13 +137,14 @@ export function CalendarEventDialog({ entry, day, canEdit, onClose, onSave, onSa
       </select></label>}
       {!editOccurrence && repeat && <>
         <label>Последний день повторов <input type="date" value={until} readOnly={!canEdit}
-          disabled={saving} onChange={(event) => setUntil(event.target.value)} /></label>
+          disabled={saving} onChange={(event) => setRules({ ...rules, [scope]: { repeat, until: event.target.value } })} /></label>
         <p className={styles.eventZone}>Часовой пояс серии · {timeZone}</p>
       </>}
       {error && <p role="alert">{error}</p>}
       {canEdit && <div className={styles.controls}>
         <button disabled={saving}>
-          {saving ? "Сохраняем…" : editOccurrence ? "Сохранить этот повтор" : entry?.series ? "Сохранить всю серию" : "Сохранить событие"}
+          {saving ? "Сохраняем…" : editOccurrence ? "Сохранить этот повтор" :
+            scope === "future" ? "Сохранить этот и следующие" : entry?.series ? "Сохранить всю серию" : "Сохранить событие"}
         </button>
         {editOccurrence && entry && <button type="button" disabled={saving}
           onClick={() => void persist(() => onSaveOccurrence(entry, null))}>Пропустить этот повтор</button>}

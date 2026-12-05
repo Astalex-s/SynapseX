@@ -82,6 +82,6 @@ function CalendarContent({ workspaceId, canEdit, detailsWidth, onResize, calenda
         move: (entry, day) => void events.move(entry, day) }}
       detailsWidth={detailsWidth} onResize={onResize} />
     {dialog && <CalendarEventDialog entry={dialog.entry} day={calendar.anchor} canEdit={canEdit}
-      onClose={close} onSave={events.save} onSaveOccurrence={events.saveOccurrence} />}
+      onClose={close} onSave={events.save} onSaveOccurrence={events.saveOccurrence} onSaveFuture={events.saveFuture} />}
   </div>;
 }

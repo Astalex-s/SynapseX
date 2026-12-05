@@ -66,11 +66,12 @@ test("retries event creation, preserves local time on drag, and supports editing
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
-test("creates a weekly series and edits its source from a later occurrence", async ({ page }) => {
+test("creates a weekly series and edits the whole series or its future from a later occurrence", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-03-07T16:00:00Z"));
   const seriesDate = { starts_at: "2026-03-07T14:00:00.000Z", ends_at: "2026-03-07T15:00:00.000Z" };
   let title = "Встреча команды";
   let created = false;
+  let revised = false;
   const recurrence = { rrule: "FREQ=WEEKLY", time_zone: "America/New_York", until: "2026-04-04" };
   await page.route("**/api/v1/workspaces/example", (route) => route.fulfill({ json: { name: "Планирование", role: "owner" } }));
   await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
@@ -84,15 +85,25 @@ test("creates a weekly series and edits its source from a later occurrence", asy
     }
     return route.fulfill({ json: { items: created ? [{
       id: "occurrence", title, starts_at: "2026-03-14T13:00:00Z", ends_at: "2026-03-14T14:00:00Z",
-      version: 1, recurrence, series: { id: "series", title, ...seriesDate, original_starts_at: "2026-03-14T13:00:00Z" },
+      version: revised ? 2 : 1, recurrence, series: { id: "series", title, ...seriesDate, original_starts_at: "2026-03-14T13:00:00Z" },
     }] : [], next_cursor: null } });
   });
   await page.route("**/calendar/events/series", (route) => {
     expect(route.request().method()).toBe("PATCH");
     expect(route.request().headers()["if-match"]).toBe('"1"');
     title = "Планёрка команды";
+    revised = true;
     expect(route.request().postDataJSON()).toEqual({ title, ...seriesDate, recurrence });
     return route.fulfill({ json: { id: "series", title, ...seriesDate, recurrence, version: 2 } });
+  });
+  await page.route("**/calendar/events/series/future", (route) => {
+    expect(route.request().headers()["if-match"]).toBe('"2"');
+    title = "Встреча по субботам";
+    expect(route.request().postDataJSON()).toEqual({
+      original_starts_at: "2026-03-14T13:00:00Z",
+      replacement: { title, starts_at: "2026-03-14T13:00:00Z", ends_at: "2026-03-14T14:00:00.000Z", recurrence },
+    });
+    return route.fulfill({ json: { id: "new-series", title, version: 1 } });
   });
 
   await page.goto("/workspace/example#calendar");
@@ -114,7 +125,13 @@ test("creates a weekly series and edits its source from a later occurrence", asy
   await dialog.getByLabel("Название").fill("Планёрка команды");
   await dialog.getByRole("button", { name: "Сохранить всю серию" }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("button", { name: /Планёрка команды 09:00.*Повтор/ })).toBeVisible();
+  await page.getByRole("button", { name: /Планёрка команды 09:00.*Повтор/ }).click();
+  await dialog.getByLabel("Применить изменения").selectOption("future");
+  await expect(dialog.getByLabel("Начало")).toHaveValue("2026-03-14T09:00");
+  await dialog.getByLabel("Название").fill("Встреча по субботам");
+  await dialog.getByRole("button", { name: "Сохранить этот и следующие" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: /Встреча по субботам 09:00.*Повтор/ })).toBeVisible();
 });
 
 test("moves one occurrence by mouse and form, then skips it while the next repeat remains", async ({ page }) => {

@@ -228,6 +228,118 @@ def test_calendar_event_period_retries_and_workspace_access() -> None:
                 occurrences[1]["id"]
             ]
 
+            split_input = {
+                "title": "Original schedule",
+                "starts_at": "2026-03-07T14:00:00Z",
+                "ends_at": "2026-03-07T15:00:00Z",
+                "recurrence": {
+                    "rrule": "FREQ=DAILY",
+                    "time_zone": "America/New_York",
+                    "until": "2026-03-12",
+                },
+            }
+            split_range = {"start": "2026-03-07T00:00:00Z", "end": "2026-03-13T00:00:00Z"}
+            split_id = left.post(
+                url, json=split_input, headers={**auth, "Idempotency-Key": str(uuid4())}
+            ).json()["id"]
+            original_days = [
+                item
+                for item in left.get(url, params=split_range).json()["items"]
+                if item["series"] and item["series"]["id"] == split_id
+            ]
+            assert original_days[1]["starts_at"] == "2026-03-08T13:00:00Z"
+            for version, item, override in (
+                (1, original_days[2], None),
+                (
+                    2,
+                    original_days[3],
+                    {
+                        "title": "Keep the move",
+                        "starts_at": "2026-03-10T18:00:00Z",
+                        "ends_at": "2026-03-10T19:00:00Z",
+                    },
+                ),
+            ):
+                assert (
+                    left.patch(
+                        f"{url}/{split_id}/occurrence",
+                        headers={**auth, "If-Match": f'"{version}"'},
+                        json={"original_starts_at": item["starts_at"], "replacement": override},
+                    ).status_code
+                    == 200
+                )
+            split_url = f"{url}/{split_id}/future"
+            split_request = {
+                "original_starts_at": original_days[1]["starts_at"],
+                "replacement": {
+                    **split_input,
+                    "title": "Revised schedule",
+                    "starts_at": "2026-03-08T12:00:00Z",
+                    "ends_at": "2026-03-08T13:00:00Z",
+                },
+            }
+            split_headers = {**auth, "If-Match": '"3"'}
+            assert left.patch(split_url, json=split_request).status_code == 403
+            invalid_split = left.patch(
+                split_url,
+                headers=split_headers,
+                json={**split_request, "replacement": split_input},
+            )
+            assert invalid_split.status_code == 422
+            split = left.patch(split_url, headers=split_headers, json=split_request)
+            assert split.status_code == 200
+            new_id = split.json()["id"]
+            assert new_id != split_id
+            assert (
+                left.patch(split_url, headers=split_headers, json=split_request).status_code == 409
+            )
+            assert (
+                left.patch(
+                    f"{url}/{new_id}", json=split_input, headers={**auth, "If-Match": '"1"'}
+                ).status_code
+                == 422
+            )
+            after_split = [
+                item
+                for item in left.get(url, params=split_range).json()["items"]
+                if item["series"] and item["series"]["id"] in {split_id, new_id}
+            ]
+            assert after_split[0]["id"] == original_days[0]["id"]
+            assert [item["title"] for item in after_split] == [
+                "Original schedule",
+                "Revised schedule",
+                "Keep the move",
+                "Revised schedule",
+                "Revised schedule",
+            ]
+            assert [item["starts_at"] for item in after_split] == [
+                "2026-03-07T14:00:00Z",
+                "2026-03-08T12:00:00Z",
+                "2026-03-10T18:00:00Z",
+                "2026-03-11T12:00:00Z",
+                "2026-03-12T12:00:00Z",
+            ]
+            assert after_split[2]["series"]["original_starts_at"] == "2026-03-10T12:00:00Z"
+            assert len({item["id"] for item in after_split}) == len(after_split)
+            final_slot = "2026-03-11T12:00:00Z"
+            end_series = left.patch(
+                f"{url}/{new_id}/future",
+                headers={**auth, "If-Match": '"1"'},
+                json={
+                    "original_starts_at": final_slot,
+                    "replacement": {
+                        "title": "Last meeting",
+                        "starts_at": final_slot,
+                        "ends_at": "2026-03-11T13:00:00Z",
+                    },
+                },
+            )
+            assert end_series.status_code == 200 and end_series.json()["recurrence"] is None
+            last_days = {"start": "2026-03-11T00:00:00Z", "end": split_range["end"]}
+            assert [item["title"] for item in left.get(url, params=last_days).json()["items"]] == [
+                "Last meeting"
+            ]
+
             with owner.begin() as connection:
                 connection.execute(
                     update(memberships).where(memberships.c.user_id == user).values(role="viewer")

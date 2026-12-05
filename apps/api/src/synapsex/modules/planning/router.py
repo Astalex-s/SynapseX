@@ -24,7 +24,9 @@ from .calendar_events import (
     CalendarEventService,
     CalendarOccurrenceNotFound,
     EventInput,
+    FutureOccurrencesChange,
     InvalidEventCursor,
+    InvalidSeriesBoundary,
     OccurrenceChange,
 )
 from .inbox import (
@@ -340,6 +342,10 @@ def calendar_event_router(
             event = service().change(workspace_id, event_id, read_version_tag(if_match), payload)
         except CalendarEventNotFound as error:
             raise ApiProblem(404, "event_not_found", "Событие не найдено") from error
+        except InvalidSeriesBoundary as error:
+            raise ApiProblem(
+                422, "invalid_series_boundary", "Начало выходит за границу этой части серии"
+            ) from error
         except VersionConflict as error:
             raise ApiProblem(409, "version_conflict", "Событие уже изменилось") from error
         return with_version(response, event)
@@ -366,6 +372,39 @@ def calendar_event_router(
             )
         except (CalendarEventNotFound, CalendarOccurrenceNotFound) as error:
             raise ApiProblem(404, "occurrence_not_found", "Повтор не найден") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Серия уже изменилась") from error
+        return with_version(response, event)
+
+    @router.patch(
+        "/{event_id}/future",
+        operation_id="update_future_calendar_occurrences",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def update_future(
+        workspace_id: UUID,
+        event_id: UUID,
+        payload: FutureOccurrencesChange,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> CalendarEvent:
+        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        try:
+            event = service().change_future(
+                workspace_id, event_id, read_version_tag(if_match), payload
+            )
+        except (CalendarEventNotFound, CalendarOccurrenceNotFound) as error:
+            raise ApiProblem(404, "occurrence_not_found", "Повтор не найден") from error
+        except InvalidSeriesBoundary as error:
+            raise ApiProblem(
+                422,
+                "invalid_series_boundary",
+                "Укажите начало в день выбранного повтора или позже, "
+                "в границах этой части серии и в её часовом поясе",
+            ) from error
         except VersionConflict as error:
             raise ApiProblem(409, "version_conflict", "Серия уже изменилась") from error
         return with_version(response, event)
