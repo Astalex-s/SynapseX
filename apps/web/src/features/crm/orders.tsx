@@ -7,6 +7,7 @@ import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../sha
 import common from "../../shared/record-list.module.css";
 import { eventInstant, localDateTime } from "../planning/event-time";
 import { Clients } from "./clients";
+import { OrderExcel } from "./order-excel";
 import styles from "./orders.module.css";
 
 type Order = components["schemas"]["Order"];
@@ -137,6 +138,7 @@ function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolea
       <datalist id="order-platforms">{platforms.map((platform) => <option key={platform} value={platform} />)}</datalist>
       <div className={common.actions}>
         <button type="button" aria-pressed={compact} onClick={() => setCompact(!compact)}>Компактный список</button>
+        <OrderExcel url={url} query={query} canEdit={canEdit} onImported={reload} />
         {canEdit && <IconAction icon="add" label="Новый заказ" aria-haspopup="dialog" onClick={(event) => {
           trigger.current = event.currentTarget;
           setSelected(null);

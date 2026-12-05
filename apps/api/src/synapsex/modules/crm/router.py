@@ -1,7 +1,8 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from synapsex.api_contract import ApiProblem, problem_responses
 from synapsex.identity.router import CsrfHeader, OriginHeader, SessionCookie
@@ -28,6 +29,17 @@ from .clients import (
     NoteInput,
     NotesPage,
 )
+from .order_workbooks import (
+    MAX_FILE_BYTES,
+    MAX_ROWS,
+    XLSX_MIME,
+    OrderImportPreview,
+    OrderImportResult,
+    ParsedOrders,
+    WorkbookError,
+    export_workbook,
+    parse_workbook,
+)
 from .orders import (
     InvalidOrderCursor,
     Order,
@@ -38,6 +50,29 @@ from .orders import (
     OrderService,
     OrderStatus,
 )
+
+XLSX_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            XLSX_MIME: {"schema": {"type": "string", "format": "binary"}},
+        },
+    }
+}
+
+
+async def read_orders_file(request: Request) -> ParsedOrders:
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != XLSX_MIME:
+        raise ApiProblem(415, "invalid_excel_format", "Выберите файл .xlsx")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_FILE_BYTES:
+            raise ApiProblem(413, "excel_too_large", "Размер файла должен быть до 1 МБ")
+        data.extend(chunk)
+    try:
+        return await run_in_threadpool(parse_workbook, bytes(data))
+    except WorkbookError as error:
+        raise ApiProblem(422, "invalid_excel", str(error)) from error
 
 
 def versioned[T: Order | Client](response: Response, record: T) -> T:
@@ -63,6 +98,109 @@ def order_router(
         if orders is None:
             raise ApiProblem(503, "orders_unavailable", "Реестр заказов недоступен")
         return orders
+
+    @router.get(
+        "/export",
+        operation_id="export_orders_xlsx",
+        responses={
+            200: {"content": {XLSX_MIME: {"schema": {"type": "string", "format": "binary"}}}}
+        },
+        response_class=Response,
+    )
+    def export_orders(
+        workspace_id: UUID,
+        cookie: SessionCookie = None,
+        search: Annotated[str, Query(max_length=100)] = "",
+        platform: Annotated[str, Query(max_length=80)] = "",
+        status: OrderStatus | None = None,
+        template: bool = False,
+    ) -> Response:
+        authorize_workspace(identity, workspace_id, cookie, origin)
+        rows = (
+            []
+            if template
+            else service().export_rows(
+                workspace_id,
+                search.strip(),
+                status,
+                platform.strip(),
+                MAX_ROWS + 1,
+            )
+        )
+        if len(rows) > MAX_ROWS:
+            raise ApiProblem(
+                422, "excel_limit", f"Уточните фильтры. Один файл содержит до {MAX_ROWS} заказов"
+            )
+        try:
+            data = export_workbook(rows)
+        except WorkbookError as error:
+            raise ApiProblem(422, "excel_export_failed", str(error)) from error
+        filename = "synapsex-orders-template.xlsx" if template else "synapsex-orders.xlsx"
+        return Response(
+            data,
+            media_type=XLSX_MIME,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    @router.post(
+        "/import/preview",
+        operation_id="preview_orders_xlsx",
+        openapi_extra=XLSX_BODY,
+        responses=problem_responses(413, 415),
+    )
+    async def preview_orders(
+        workspace_id: UUID,
+        request: Request,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> OrderImportPreview:
+        await run_in_threadpool(
+            authorize_workspace, identity, workspace_id, cookie, origin, (request_origin, csrf)
+        )
+        parsed = await read_orders_file(request)
+        response.headers["Cache-Control"] = "no-store"
+        return parsed.preview
+
+    @router.post(
+        "/import",
+        operation_id="import_orders_xlsx",
+        openapi_extra=XLSX_BODY,
+        responses=problem_responses(409, 413, 415),
+    )
+    async def import_orders(
+        workspace_id: UUID,
+        request: Request,
+        response: Response,
+        fingerprint: Annotated[str, Query(pattern=r"^[a-f0-9]{64}$")],
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> OrderImportResult:
+        actor = await run_in_threadpool(
+            authorize_workspace, identity, workspace_id, cookie, origin, (request_origin, csrf)
+        )
+        parsed = await read_orders_file(request)
+        if fingerprint != parsed.preview.fingerprint:
+            raise ApiProblem(409, "excel_changed", "Файл изменился. Повторите предпросмотр")
+        if not parsed.records or any(row.errors for row in parsed.preview.rows):
+            raise ApiProblem(
+                422, "excel_invalid_rows", "Исправьте ошибки и проверьте файл повторно"
+            )
+        try:
+            created = await run_in_threadpool(
+                service().import_batch, workspace_id, actor, parsed.records
+            )
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "excel_order_conflict", "Идентификатор импортируемого заказа уже занят"
+            ) from error
+        response.headers["Cache-Control"] = "no-store"
+        return OrderImportResult(created=created, skipped=len(parsed.records) - created)
 
     @router.get("", operation_id="list_orders", responses=problem_responses(400))
     def list_orders(

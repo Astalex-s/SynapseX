@@ -13,7 +13,8 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.clients import ClientService
-from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.crm.order_workbooks import XLSX_MIME, export_workbook, parse_workbook
+from synapsex.modules.crm.orders import OrderInput, OrderService
 from synapsex.modules.crm.router import client_router, order_router
 from synapsex.modules.crm.schema import client_notes, clients, order_status_history, orders
 
@@ -126,6 +127,87 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
             ).json()
             assert previous["items"][0]["status"] == "new"
             assert previous["next_cursor"] is None
+
+            download = left.get(f"{url}/export", params={"status": "in_progress"})
+            assert download.status_code == 200 and download.headers["Content-Type"] == XLSX_MIME
+            assert parse_workbook(download.content).records[0][1].title == payload["title"]
+            template = left.get(f"{url}/export", params={"template": True})
+            assert parse_workbook(template.content).records == []
+            workbook = export_workbook(
+                [OrderInput(title="Synthetic imported order", platform="Telegram")]
+            )
+            file_headers = {**auth, "Content-Type": XLSX_MIME}
+            preview_url = f"{url}/import/preview"
+            import_url = f"{url}/import"
+            assert (
+                right.post(
+                    preview_url,
+                    content=workbook,
+                    headers={
+                        "Origin": ORIGIN,
+                        "Content-Type": XLSX_MIME,
+                        "X-CSRF-Token": right.get("/api/v1/session").json()["csrf_token"],
+                    },
+                ).status_code
+                == 404
+            )
+            assert left.post(preview_url, content=workbook, headers=auth).status_code == 415
+            assert (
+                left.post(preview_url, content=b"invalid", headers=file_headers).status_code == 422
+            )
+            preview = left.post(preview_url, content=workbook, headers=file_headers)
+            assert preview.status_code == 200 and preview.json()["valid_count"] == 1
+            assert len(left.get(url).json()["items"]) == 1
+            assert (
+                left.post(
+                    import_url,
+                    params={"fingerprint": "0" * 64},
+                    content=workbook,
+                    headers=file_headers,
+                ).status_code
+                == 409
+            )
+            fingerprint = {"fingerprint": preview.json()["fingerprint"]}
+            assert left.post(
+                import_url, params=fingerprint, content=workbook, headers=file_headers
+            ).json() == {
+                "created": 1,
+                "skipped": 0,
+            }
+            assert left.post(
+                import_url, params=fingerprint, content=workbook, headers=file_headers
+            ).json() == {
+                "created": 0,
+                "skipped": 1,
+            }
+            assert len(left.get(url).json()["items"]) == 2
+            two_rows = export_workbook(
+                [
+                    OrderInput(title="Must not be partially imported", platform="Kwork"),
+                    OrderInput(title="Second row", platform="Kwork"),
+                ]
+            )
+            preview_two = parse_workbook(two_rows)
+            first_key, second_key = [record[0] for record in preview_two.records]
+            assert (
+                left.post(
+                    url,
+                    json=payload,
+                    headers={
+                        **auth,
+                        "Idempotency-Key": str(second_key),
+                    },
+                ).status_code
+                == 201
+            )
+            collision = left.post(
+                import_url,
+                params={"fingerprint": preview_two.preview.fingerprint},
+                content=two_rows,
+                headers=file_headers,
+            )
+            assert collision.status_code == 409
+            assert left.get(f"{url}/{first_key}").status_code == 404
 
             contacts_url = f"/api/v1/workspaces/{left_space}/clients"
             other_contacts = f"/api/v1/workspaces/{right_space}/clients"

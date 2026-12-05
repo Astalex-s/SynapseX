@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import Connection, Engine, func, literal, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, Connection, Engine, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from synapsex.api_contract import MoneyAmount, UtcDateTime
@@ -116,48 +116,100 @@ def record_status(
     )
 
 
+def insert_order(
+    connection: Connection, scope: UUID, actor: UUID, key: UUID, payload: OrderInput
+) -> tuple[Order, bool]:
+    digest = sha256(payload.model_dump_json().encode()).hexdigest()
+    stamp = connection.execute(select(func.clock_timestamp())).scalar_one()
+    row = (
+        connection.execute(
+            insert(orders)
+            .values(
+                **payload.model_dump(),
+                workspace_id=scope,
+                id=key,
+                creation_digest=digest,
+                version=1,
+                created_at=stamp,
+                updated_at=stamp,
+            )
+            .on_conflict_do_nothing(index_elements=[order.workspace_id, order.id])
+            .returning(orders)
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is not None:
+        created = Order.model_validate(dict(row))
+        record_status(connection, scope, actor, created, None)
+        return created, True
+    row = (
+        connection.execute(select(orders).where(order.workspace_id == scope, order.id == key))
+        .mappings()
+        .one()
+    )
+    if row["creation_digest"] != digest:
+        raise IdempotencyConflict
+    return Order.model_validate(dict(row)), False
+
+
+def order_filters(
+    scope: UUID, search: str, status: OrderStatus | None, platform: str
+) -> list[ColumnElement[bool]]:
+    conditions = [order.workspace_id == scope]
+    if search:
+        conditions.append(
+            or_(
+                order.title.icontains(search, autoescape=True),
+                order.description.icontains(search, autoescape=True),
+            )
+        )
+    if status:
+        conditions.append(order.status == status)
+    if platform:
+        conditions.append(order.platform == platform)
+    return conditions
+
+
 class OrderService:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
     def create(self, scope: UUID, actor: UUID, key: UUID, payload: OrderInput) -> Order:
-        digest = sha256(payload.model_dump_json().encode()).hexdigest()
         with self.engine.begin() as connection:
-            now = func.clock_timestamp()
-            # Use one statement timestamp for both columns and the first history entry.
-            stamp = connection.execute(select(now)).scalar_one()
-            row = (
+            created, _ = insert_order(connection, scope, actor, key, payload)
+            return created
+
+    def import_batch(self, scope: UUID, actor: UUID, records: list[tuple[UUID, OrderInput]]) -> int:
+        with self.engine.begin() as connection:
+            return sum(
+                insert_order(connection, scope, actor, key, data)[1] for key, data in records
+            )
+
+    def export_rows(
+        self,
+        scope: UUID,
+        search: str,
+        status: OrderStatus | None,
+        platform: str,
+        limit: int,
+    ) -> list[Order]:
+        filters = order_filters(scope, search, status, platform)
+        with self.engine.connect() as connection:
+            rows = (
                 connection.execute(
-                    insert(orders)
-                    .values(
-                        **payload.model_dump(),
-                        workspace_id=scope,
-                        id=key,
-                        creation_digest=digest,
-                        version=1,
-                        created_at=stamp,
-                        updated_at=stamp,
+                    select(orders)
+                    .where(*filters)
+                    .order_by(
+                        order.created_at.desc(),
+                        order.id.desc(),
                     )
-                    .on_conflict_do_nothing(index_elements=[order.workspace_id, order.id])
-                    .returning(orders)
+                    .limit(limit)
                 )
                 .mappings()
-                .one_or_none()
+                .all()
             )
-            if row is not None:
-                created = Order.model_validate(dict(row))
-                record_status(connection, scope, actor, created, None)
-                return created
-            row = (
-                connection.execute(
-                    select(orders).where(order.workspace_id == scope, order.id == key)
-                )
-                .mappings()
-                .one()
-            )
-            if row["creation_digest"] != digest:
-                raise IdempotencyConflict
-            return Order.model_validate(dict(row))
+        return [Order.model_validate(dict(row)) for row in rows]
 
     def get(self, scope: UUID, key: UUID) -> Order:
         with self.engine.connect() as connection:
@@ -221,18 +273,7 @@ class OrderService:
         after: UUID | None,
         limit: int,
     ) -> OrderPage:
-        conditions = [order.workspace_id == scope]
-        if search:
-            conditions.append(
-                or_(
-                    order.title.icontains(search, autoescape=True),
-                    order.description.icontains(search, autoescape=True),
-                )
-            )
-        if status:
-            conditions.append(order.status == status)
-        if platform:
-            conditions.append(order.platform == platform)
+        conditions = order_filters(scope, search, status, platform)
         query = select(
             order.id,
             order.title,

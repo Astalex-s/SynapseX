@@ -40,6 +40,8 @@ PROBLEMS = {
     404: ("not_found", "Не найдено"),
     405: ("method_not_allowed", "Метод недоступен"),
     409: ("conflict", "Конфликт"),
+    413: ("payload_too_large", "Слишком большой файл"),
+    415: ("unsupported_media_type", "Неподдерживаемый тип данных"),
     422: ("validation_error", "Ошибка проверки данных"),
     428: ("precondition_required", "Требуется условие обновления"),
     503: ("service_unavailable", "Сервис недоступен"),
