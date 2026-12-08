@@ -25,6 +25,7 @@ from synapsex.modules.notifications.reminders import (
     ReminderTime,
     ReminderTimeInPast,
 )
+from synapsex.modules.projects.access import ProjectNotFound
 
 from .calendar_events import (
     CalendarEvent,
@@ -76,6 +77,7 @@ from .tasks import (
     TaskOptions,
     TaskPage,
     TaskPriority,
+    TaskProject,
     TaskService,
     TaskSort,
     TaskStatus,
@@ -876,6 +878,20 @@ def task_router(
         except TaskNotFound as error:
             raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
 
+    @router.get("/tasks/{task_id}/project", operation_id="get_task_project")
+    def get_task_project(
+        workspace_id: UUID,
+        task_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> TaskProject | None:
+        actor = authorize_workspace(identity, workspace_id, cookie, origin)
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return service().get_project(workspace_id, actor, task_id)
+        except TaskNotFound as error:
+            raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
+
     @router.patch(
         "/tasks/{task_id}/details",
         operation_id="update_task_details",
@@ -891,16 +907,20 @@ def task_router(
         request_origin: OriginHeader = None,
         csrf: CsrfHeader = None,
     ) -> Task:
-        authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
+        actor = authorize_workspace(identity, workspace_id, cookie, origin, (request_origin, csrf))
         try:
             return with_version(
                 response,
-                service().edit_details(workspace_id, task_id, read_version_tag(if_match), payload),
+                service().edit_details(
+                    workspace_id, task_id, read_version_tag(if_match), payload, actor
+                ),
             )
         except TaskNotFound as error:
             raise ApiProblem(404, "task_not_found", "Задача не найдена") from error
         except VersionConflict as error:
             raise ApiProblem(409, "version_conflict", "Задача уже изменилась") from error
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "task_project_unavailable", "Проект недоступен") from error
         except InvalidTaskParent as error:
             raise ApiProblem(
                 422, "invalid_task_parent", "Родительская задача недоступна"

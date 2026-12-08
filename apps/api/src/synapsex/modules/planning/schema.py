@@ -127,6 +127,7 @@ tasks = Table(
     Column("start_date", Date),
     Column("archived_at", DateTime(timezone=True)),
     Column("parent_id", Uuid),
+    Column("project_id", Uuid),
     Column("version", BigInteger, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -139,6 +140,11 @@ tasks = Table(
     UniqueConstraint("workspace_id", "id", name="uq_tasks_workspace_id_id"),
     ForeignKeyConstraint(
         ["workspace_id", "parent_id"], ["tasks.workspace_id", "tasks.id"], name="fk_task_parent"
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "project_id"],
+        ["projects.workspace_id", "projects.id"],
+        name="fk_task_project",
     ),
     CheckConstraint("parent_id <> id", name="task_not_own_parent"),
     CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="task_title_length"),
@@ -154,6 +160,7 @@ tasks = Table(
     Index("ix_tasks_workspace_due", "workspace_id", "due_date", "id"),
     Index("ix_tasks_workspace_start", "workspace_id", "start_date", "id"),
     Index("ix_tasks_workspace_parent", "workspace_id", "parent_id"),
+    Index("ix_tasks_workspace_project", "workspace_id", "project_id"),
     Index("ix_tasks_workspace_archive_created", "workspace_id", "archived_at", "created_at", "id"),
 )
 

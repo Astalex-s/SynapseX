@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Response
@@ -8,12 +9,19 @@ from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderNotFound
 from synapsex.modules.planning.inbox import IdempotencyConflict
 from synapsex.modules.planning.router import IdempotencyKey, PageLimit, authorize_workspace
+from synapsex.modules.planning.tasks import ProjectUpcomingTask, TaskService
 
-from .service import Project, ProjectInput, ProjectNotFound, ProjectPage, ProjectService
+from .access import ProjectNotFound
+from .service import Project, ProjectInput, ProjectPage, ProjectService
+
+OVERVIEW_TASK_LIMIT = 5
 
 
 def project_router(
-    identity: IdentityService | None, projects: ProjectService | None, origin: str
+    identity: IdentityService | None,
+    projects: ProjectService | None,
+    origin: str,
+    tasks: TaskService | None,
 ) -> APIRouter:
     router = APIRouter(
         prefix="/api/v1/workspaces/{workspace_id}/projects",
@@ -56,6 +64,23 @@ def project_router(
             return service.get(workspace_id, actor, project_id)
         except ProjectNotFound as error:
             raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+
+    @router.get("/{project_id}/upcoming-tasks", operation_id="list_project_upcoming_tasks")
+    def upcoming_tasks(
+        workspace_id: UUID,
+        project_id: UUID,
+        day: date,
+        response: Response,
+        cookie: SessionCookie = None,
+    ) -> list[ProjectUpcomingTask]:
+        service, actor = authorize(workspace_id, cookie, response)
+        try:
+            service.get(workspace_id, actor, project_id)
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        if tasks is None:
+            raise ApiProblem(503, "planning_unavailable", "Задачи недоступны")
+        return tasks.project_upcoming(workspace_id, actor, project_id, day, OVERVIEW_TASK_LIMIT)
 
     @router.post(
         "", operation_id="create_project", status_code=201, responses=problem_responses(409)

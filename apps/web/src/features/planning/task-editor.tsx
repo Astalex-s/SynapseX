@@ -4,6 +4,7 @@ import type { components } from "@synapsex/api-client";
 import { useEffect, useState, type FormEvent } from "react";
 import styles from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
+import { TaskProjectPicker } from "./task-project-picker";
 
 type Task = components["schemas"]["Task"];
 type TaskDetails = components["schemas"]["TaskDetails"];
@@ -21,6 +22,7 @@ export function TaskEditor({ task, onCancel, onSaved }: {
   const [minutes, setMinutes] = useState(task.estimate_seconds == null ? "" : String(task.estimate_seconds / 60));
   const [startDate, setStartDate] = useState(task.start_date ?? "");
   const [parent, setParent] = useState(task.parent_id ?? "");
+  const [projectChange, setProjectChange] = useState<string | null>();
   const [tags, setTags] = useState(task.tags.join(", "));
   const [options, setOptions] = useState<TaskOptions>({ items: [], next_cursor: null });
   const [optionsError, setOptionsError] = useState("");
@@ -66,6 +68,7 @@ export function TaskEditor({ task, onCancel, onSaved }: {
       title: title.trim(), description, priority, estimate_seconds: minutes ? Number(minutes) * 60 : null,
       start_date: startDate || null,
       parent_id: parent || null,
+      project_id: projectChange,
       tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean),
     };
     try {
@@ -121,6 +124,8 @@ export function TaskEditor({ task, onCancel, onSaved }: {
     {(options.next_cursor || optionsError) && <button type="button" disabled={optionsBusy || pending}
       onClick={moreOptions}>{optionsError ? "Повторить загрузку задач" : "Загрузить ещё задачи"}</button>}
     {optionsError && <p role="status">{optionsError}</p>}
+    <TaskProjectPicker key={base.version} workspaceId={task.workspace_id} taskId={task.id}
+      value={projectChange} disabled={pending} onChange={setProjectChange} />
     <label>Теги через запятую <input value={tags} onChange={(event) => setTags(event.target.value)} maxLength={339} disabled={pending} /></label>
     {error && <p role="alert">{error}</p>}
     <div className={styles.actions}>

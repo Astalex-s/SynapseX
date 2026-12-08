@@ -2,7 +2,8 @@
 
 import { useRef, useState } from "react";
 import { IconAction } from "../../shared/icon-action";
-import { calendarPeriod, formatCalendarPeriod, localDay, moveCalendar, type CalendarSelection, type CalendarView } from "./calendar-dates";
+import { localDay } from "../../shared/local-day";
+import { calendarPeriod, formatCalendarPeriod, moveCalendar, type CalendarSelection, type CalendarView } from "./calendar-dates";
 import { CalendarEventDialog } from "./calendar-event-dialog";
 import { useCalendarEvents, type CalendarEvent } from "./calendar-events";
 import { TaskList } from "./today";

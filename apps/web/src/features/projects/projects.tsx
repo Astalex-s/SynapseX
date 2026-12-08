@@ -3,12 +3,16 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { components } from "@synapsex/api-client";
 import { IconAction } from "../../shared/icon-action";
+import { localDay } from "../../shared/local-day";
 import common from "../../shared/record-list.module.css";
 import { json, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import styles from "./projects.module.css";
 
 type Project = components["schemas"]["Project"];
 type Page = components["schemas"]["ProjectPage"];
+type UpcomingTask = components["schemas"]["ProjectUpcomingTask"];
+
+const taskDate = new Intl.DateTimeFormat("ru", { dateStyle: "long", timeZone: "UTC" });
 
 export function Projects({ workspaceId, projectId, canEdit }: {
   workspaceId: string; projectId?: string; canEdit: boolean;
@@ -44,7 +48,41 @@ function ProjectOverview({ url }: { url: string }) {
       <h2>{project.name}</h2>
       {project.order_id && <a href={`#clients/${project.order_id}`}>Открыть исходный заказ</a>}
       {project.description && <p>{project.description}</p>}
+      <ProjectUpcoming url={url} />
     </>}
+  </section>;
+}
+
+function ProjectUpcoming({ url }: { url: string }) {
+  const [items, setItems] = useState<UpcomingTask[]>();
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // Send the browser's calendar date, since UTC can fall on a different day near midnight.
+    void json<UpcomingTask[]>(`${url}/upcoming-tasks?day=${localDay()}`, { signal: controller.signal }).then((result) => {
+      if (!controller.signal.aborted) setItems(result);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(workspaceErrorMessage(failure));
+    });
+    return () => controller.abort();
+  }, [url, revision]);
+
+  return <section aria-labelledby="project-upcoming-title">
+    <h3 id="project-upcoming-title">Ближайшие задачи</h3>
+    {!items && !error && <p role="status">Загружаем задачи…</p>}
+    {error && <><p role="alert">{error}</p><button type="button" onClick={() => {
+      setError("");
+      setRevision((value) => value + 1);
+    }}>Повторить загрузку задач</button></>}
+    {items?.length === 0 && <p>Нет открытых задач с датой на сегодня или позже.</p>}
+    {Boolean(items?.length) && <ul className={`${common.items} ${styles.rows}`}>
+      {items?.map((task) => <li key={task.id}>
+        {task.title}
+        <time dateTime={task.day}>{taskDate.format(new Date(task.day))}</time>
+      </li>)}
+    </ul>}
   </section>;
 }
 

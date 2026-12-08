@@ -11,6 +11,7 @@ from synapsex.api_contract import UtcDateTime
 from synapsex.modules.crm.orders import OrderService
 from synapsex.modules.planning.inbox import IdempotencyConflict
 
+from .access import ProjectNotFound, project_access
 from .schema import projects
 
 TextWithoutNull = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
@@ -38,10 +39,6 @@ class Project(ProjectSummary):
 class ProjectPage(BaseModel):
     items: list[ProjectSummary]
     next_cursor: UUID | None
-
-
-class ProjectNotFound(Exception):
-    pass
 
 
 project = projects.c
@@ -117,8 +114,7 @@ class ProjectService:
                 row = (
                     connection.execute(
                         select(projects).where(
-                            project.workspace_id == scope,
-                            project.creator_id == actor,
+                            project_access(scope, actor),
                             project.order_id == order_id,
                         )
                     )
@@ -134,8 +130,7 @@ class ProjectService:
             row = (
                 connection.execute(
                     select(projects).where(
-                        project.workspace_id == scope,
-                        project.creator_id == actor,
+                        project_access(scope, actor),
                         project.id == project_id,
                     )
                 )
@@ -147,14 +142,12 @@ class ProjectService:
         return Project.model_validate(row)
 
     def list(self, scope: UUID, actor: UUID, after: UUID | None, limit: int) -> ProjectPage:
-        access = (project.workspace_id == scope, project.creator_id == actor)
-        query = select(project.id, project.order_id, project.name, project.created_at).where(
-            *access
-        )
+        access = project_access(scope, actor)
+        query = select(project.id, project.order_id, project.name, project.created_at).where(access)
         with self.engine.connect() as connection:
             if after is not None:
                 cursor = connection.execute(
-                    select(project.created_at).where(*access, project.id == after)
+                    select(project.created_at).where(access, project.id == after)
                 ).scalar_one_or_none()
                 if cursor is None:
                     raise ProjectNotFound

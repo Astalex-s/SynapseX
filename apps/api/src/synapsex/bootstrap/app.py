@@ -67,7 +67,7 @@ app.include_router(reminder_router(identity, reminders, public_origin))
 app.include_router(focus_router(identity, focus, public_origin))
 app.include_router(order_router(identity, orders, public_origin))
 app.include_router(client_router(identity, clients, public_origin))
-app.include_router(project_router(identity, projects, public_origin))
+app.include_router(project_router(identity, projects, public_origin, tasks))
 app.include_router(vault_router(identity, vault, public_origin))
 
 

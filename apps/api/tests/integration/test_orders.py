@@ -18,6 +18,7 @@ from synapsex.modules.crm.order_workbooks import XLSX_MIME, export_workbook, par
 from synapsex.modules.crm.orders import OrderInput, OrderService
 from synapsex.modules.crm.router import client_router, order_router
 from synapsex.modules.crm.schema import client_notes, clients, order_status_history, orders
+from synapsex.modules.planning.tasks import TaskService
 from synapsex.modules.projects.router import project_router
 from synapsex.modules.projects.schema import projects
 from synapsex.modules.projects.service import ProjectService
@@ -62,7 +63,7 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
     api.include_router(order_router(identity, OrderService(runtime), ORIGIN))
     api.include_router(client_router(identity, ClientService(runtime), ORIGIN))
     project_service = ProjectService(runtime, OrderService(runtime))
-    api.include_router(project_router(identity, project_service, ORIGIN))
+    api.include_router(project_router(identity, project_service, ORIGIN, TaskService(runtime)))
     url = f"/api/v1/workspaces/{left_space}/orders"
     other_url = f"/api/v1/workspaces/{right_space}/orders"
     order_id = uuid4()

@@ -1,0 +1,197 @@
+import os
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from argon2 import PasswordHasher
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, delete, insert, update
+from sqlalchemy.exc import IntegrityError
+
+from synapsex.api_contract import register_problem_handlers
+from synapsex.identity.router import identity_router
+from synapsex.identity.schema import memberships, sessions, users, workspaces
+from synapsex.identity.service import IdentityService
+from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.planning.router import task_router
+from synapsex.modules.planning.schema import tasks
+from synapsex.modules.planning.tasks import TaskService
+from synapsex.modules.projects.router import project_router
+from synapsex.modules.projects.schema import projects
+from synapsex.modules.projects.service import ProjectService
+
+ORIGIN = "https://synapsex.test"
+PASSWORD = "synthetic-project-task-password"
+
+
+def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None:
+    owner_url = os.getenv("SYNAPSEX_TEST_MIGRATION_DATABASE_URL")
+    runtime_url = os.getenv("SYNAPSEX_TEST_DATABASE_URL")
+    if not owner_url or not runtime_url:
+        pytest.skip("Set connection URLs for an isolated, migrated test PostgreSQL")
+    owner = create_engine(owner_url, hide_parameters=True)
+    runtime = create_engine(runtime_url, hide_parameters=True)
+    author, peer, scope, other_scope = (uuid4() for _ in range(4))
+    scopes, actors = [scope, other_scope], [author, peer]
+    hashed = PasswordHasher().hash(PASSWORD)
+    today = datetime(2092, 1, 1, tzinfo=UTC)
+    task_ids = [uuid4() for _ in range(10)]
+    with owner.begin() as conn:
+        conn.execute(
+            insert(users),
+            [
+                {"id": actor, "email": f"{actor}@example.test", "password_hash": hashed}
+                for actor in actors
+            ],
+        )
+        conn.execute(insert(workspaces), [{"id": item, "name": "Synthetic"} for item in scopes])
+        conn.execute(
+            insert(memberships),
+            [
+                {"workspace_id": space, "user_id": actor, "role": "member"}
+                for space, actor in [(scope, author), (scope, peer), (other_scope, peer)]
+            ],
+        )
+        conn.execute(
+            insert(tasks),
+            [
+                {
+                    "id": task_id,
+                    "workspace_id": scope,
+                    "title": f"Task {index}",
+                    "description": "",
+                    "status": "completed" if index == 6 else "open",
+                    "start_date": (today + timedelta(days=index)).date() if index < 8 else None,
+                    "due_date": (today - timedelta(days=1)).date() if index in (0, 9) else None,
+                    "archived_at": today if index == 7 else None,
+                    "version": 1,
+                    "created_at": today,
+                    "updated_at": today,
+                }
+                for index, task_id in enumerate(task_ids)
+            ],
+        )
+    api = FastAPI()
+    register_problem_handlers(api)
+    identity = IdentityService(runtime, timedelta(hours=12))
+    planning = TaskService(runtime)
+    project_service = ProjectService(runtime, OrderService(runtime))
+    api.include_router(identity_router(identity, ORIGIN))
+    api.include_router(task_router(identity, planning, ORIGIN))
+    api.include_router(project_router(identity, project_service, ORIGIN, planning))
+    root = f"/api/v1/workspaces/{scope}"
+    task = f"{root}/tasks/{task_ids[0]}"
+    payload = {"title": "Task 0", "description": "", "priority": "normal", "estimate_seconds": None}
+
+    try:
+        with TestClient(api, base_url=ORIGIN) as left, TestClient(api, base_url=ORIGIN) as right:
+            left_auth, right_auth = [
+                sign_in(client, actor) for client, actor in zip((left, right), actors, strict=True)
+            ]
+            project = new_project(left, f"{root}/projects", left_auth)
+            peer_project = new_project(right, f"{root}/projects", right_auth)
+            outside = new_project(right, f"/api/v1/workspaces/{other_scope}/projects", right_auth)
+            assert left.get(f"{task}/project").json() is None
+            for denied in (outside, peer_project):
+                result = left.patch(
+                    f"{task}/details",
+                    json={**payload, "project_id": denied},
+                    headers={**left_auth, "If-Match": '"1"'},
+                )
+                assert result.status_code == 404
+            with pytest.raises(IntegrityError, match="fk_task_project"), owner.begin() as conn:
+                conn.execute(
+                    update(tasks).where(tasks.c.id == task_ids[0]).values(project_id=outside)
+                )
+            result = left.patch(
+                f"{task}/details",
+                json={**payload, "project_id": project},
+                headers={**left_auth, "If-Match": '"1"'},
+            )
+            assert result.status_code == 200 and result.headers["ETag"] == '"2"'
+            assert left.get(f"{task}/project").json() == {
+                "id": project,
+                "name": "Synthetic project",
+            }
+            assert right.get(task).status_code == 200 and "project_id" not in right.get(task).json()
+            assert right.get(f"{task}/project").json() is None
+            for new_link in (peer_project, None):
+                assert (
+                    right.patch(
+                        f"{task}/details",
+                        json={**payload, "project_id": new_link},
+                        headers={**right_auth, "If-Match": '"2"'},
+                    ).status_code
+                    == 404
+                )
+            # An existing client can edit workspace fields without changing the private link.
+            assert (
+                right.patch(
+                    f"{task}/details", json=payload, headers={**right_auth, "If-Match": '"2"'}
+                ).status_code
+                == 200
+            )
+            assert (
+                left.patch(
+                    f"{task}/details",
+                    json={**payload, "project_id": None},
+                    headers={**left_auth, "If-Match": '"2"'},
+                ).status_code
+                == 409
+            )
+            with owner.begin() as conn:
+                conn.execute(
+                    update(tasks).where(tasks.c.id.in_(task_ids[1:])).values(project_id=project)
+                )
+            overview = f"{root}/projects/{project}/upcoming-tasks?day={today.date()}"
+            items = left.get(overview).json()
+            assert [item["id"] for item in items] == [str(task_id) for task_id in task_ids[:5]]
+            assert all(set(item) == {"id", "title", "day"} for item in items)
+            later = left.get(f"{root}/projects/{project}/upcoming-tasks?day=2092-01-06").json()
+            assert [item["id"] for item in later] == [str(task_ids[5])]
+            assert right.get(overview).status_code == 404
+            assert (
+                left.patch(
+                    f"{task}/details",
+                    json={**payload, "project_id": None},
+                    headers={**left_auth, "If-Match": '"3"'},
+                ).status_code
+                == 200
+            )
+            assert left.get(f"{task}/project").json() is None
+            assert [item["id"] for item in left.get(overview).json()] == [
+                str(task_id) for task_id in task_ids[1:6]
+            ]
+    finally:
+        with owner.begin() as conn:
+            conn.execute(delete(tasks).where(tasks.c.workspace_id.in_(scopes)))
+            conn.execute(delete(projects).where(projects.c.workspace_id.in_(scopes)))
+            conn.execute(delete(sessions).where(sessions.c.user_id.in_(actors)))
+            conn.execute(delete(memberships).where(memberships.c.user_id.in_(actors)))
+            conn.execute(delete(workspaces).where(workspaces.c.id.in_(scopes)))
+            conn.execute(delete(users).where(users.c.id.in_(actors)))
+        runtime.dispose()
+        owner.dispose()
+
+
+def sign_in(client: TestClient, actor: UUID) -> dict[str, str]:
+    assert (
+        client.post(
+            "/api/v1/session",
+            headers={"Origin": ORIGIN},
+            json={"email": f"{actor}@example.test", "password": PASSWORD},
+        ).status_code
+        == 204
+    )
+    csrf: str = client.get("/api/v1/session").json()["csrf_token"]
+    return {"Origin": ORIGIN, "X-CSRF-Token": csrf}
+
+
+def new_project(client: TestClient, url: str, auth: dict[str, str]) -> str:
+    response = client.post(
+        url, json={"name": "Synthetic project"}, headers={**auth, "Idempotency-Key": str(uuid4())}
+    )
+    assert response.status_code == 201
+    project_id: str = response.json()["id"]
+    return project_id

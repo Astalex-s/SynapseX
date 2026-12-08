@@ -9,7 +9,8 @@ import { PaneDivider } from "../../shared/pane-divider";
 import { IconAction } from "../../shared/icon-action";
 import { CalendarGrid, type CalendarEventGrid } from "./calendar-grid";
 import { ReminderEditor } from "./task-reminder";
-import { localDay, type CalendarSelection } from "./calendar-dates";
+import { localDay } from "../../shared/local-day";
+import type { CalendarSelection } from "./calendar-dates";
 
 type Task = components["schemas"]["Task"];
 type TaskPage = components["schemas"]["TaskPage"];

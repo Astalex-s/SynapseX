@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import (
+    ColumnElement,
     Connection,
     Engine,
     RowMapping,
@@ -20,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 
 from synapsex.api_contract import UtcDateTime
+from synapsex.modules.projects.access import ProjectNotFound, visible_project_choices
 
 from .inbox import InboxNotFound, VersionConflict
 from .schema import inbox_items, task_tags, tasks
@@ -39,6 +41,7 @@ class TaskDetails(BaseModel):
     estimate_seconds: int | None = Field(ge=60, le=35_996_400, multiple_of=60)
     start_date: date | None = None
     parent_id: UUID | None = None
+    project_id: UUID | None = None
     tags: list[TaskTag] = Field(default_factory=list, max_length=10)
 
     @field_validator("tags")
@@ -136,6 +139,15 @@ class TaskOptions(BaseModel):
     next_cursor: UUID | None
 
 
+class TaskProject(BaseModel):
+    id: UUID
+    name: str
+
+
+class ProjectUpcomingTask(TaskOption):
+    day: date
+
+
 parent_task = tasks.alias("parent_task")
 tag_list = (
     select(func.array_agg(aggregate_order_by(task_tags.c.tag, task_tags.c.tag)))
@@ -155,6 +167,16 @@ task_rows = select(
 
 def read_task(row: RowMapping) -> Task:
     return Task.model_validate({**row, "tags": row["tags"] or []})
+
+
+def next_task_day(day: date, *, include_today: bool = False) -> ColumnElement[date]:
+    # PostgreSQL LEAST ignores NULL. Drop past dates before choosing the first remaining one.
+    due_matches = tasks.c.due_date >= day if include_today else tasks.c.due_date > day
+    start_matches = tasks.c.start_date >= day if include_today else tasks.c.start_date > day
+    return func.least(
+        case((due_matches, tasks.c.due_date)),
+        case((start_matches, tasks.c.start_date)),
+    )
 
 
 def load_task(connection: Connection, scope: UUID, task_id: UUID) -> Task:
@@ -262,6 +284,42 @@ class TaskService:
         with self.engine.connect() as connection:
             return load_task(connection, scope, task_id)
 
+    def get_project(self, scope: UUID, actor: UUID, task_id: UUID) -> TaskProject | None:
+        # A workspace member can read the original task without seeing another user's project.
+        visible = visible_project_choices(scope, actor).subquery()
+        query = (
+            select(visible.c.id, visible.c.name)
+            .select_from(tasks.outerjoin(visible, tasks.c.project_id == visible.c.id))
+            .where(tasks.c.workspace_id == scope, tasks.c.id == task_id)
+        )
+        with self.engine.connect() as connection:
+            row = connection.execute(query).mappings().one_or_none()
+        if row is None:
+            raise TaskNotFound
+        return TaskProject.model_validate(row) if row.id is not None else None
+
+    def project_upcoming(
+        self, scope: UUID, actor: UUID, project_id: UUID, day: date, limit: int
+    ) -> list[ProjectUpcomingTask]:
+        next_day = next_task_day(day, include_today=True)
+        visible = visible_project_choices(scope, actor).subquery()
+        query = (
+            select(tasks.c.id, tasks.c.title, next_day.label("day"))
+            .select_from(tasks.join(visible, tasks.c.project_id == visible.c.id))
+            .where(
+                tasks.c.workspace_id == scope,
+                tasks.c.project_id == project_id,
+                tasks.c.status == "open",
+                tasks.c.archived_at.is_(None),
+                next_day.is_not(None),
+            )
+            .order_by(next_day, tasks.c.id)
+            .limit(limit)
+        )
+        with self.engine.connect() as connection:
+            rows = connection.execute(query).mappings().all()
+        return [ProjectUpcomingTask.model_validate(row) for row in rows]
+
     def options(
         self, scope: UUID, after: UUID | None, limit: int, *, open_only: bool = False
     ) -> TaskOptions:
@@ -322,12 +380,7 @@ class TaskService:
     def list_upcoming(self, scope: UUID, day: date, after: UUID | None, limit: int) -> TaskPage:
         future_due = tasks.c.due_date > day
         future_start = tasks.c.start_date > day
-        # PostgreSQL LEAST ignores NULL. Drop past dates before choosing the first
-        # future milestone, so one task appears once even when both dates are set.
-        planned_day = func.least(
-            case((future_due, tasks.c.due_date)),
-            case((future_start, tasks.c.start_date)),
-        )
+        planned_day = next_task_day(day)
         conditions = (
             tasks.c.workspace_id == scope,
             tasks.c.archived_at.is_(None),
@@ -477,9 +530,11 @@ class TaskService:
     ) -> Task:
         return self._apply(scope, task_id, version, {"status": status, "due_date": due_date})
 
-    def edit_details(self, scope: UUID, task_id: UUID, version: int, details: TaskDetails) -> Task:
+    def edit_details(
+        self, scope: UUID, task_id: UUID, version: int, details: TaskDetails, actor: UUID
+    ) -> Task:
         changes: dict[str, object] = details.model_dump(exclude_unset=True, exclude={"tags"})
-        return self._apply(scope, task_id, version, changes, details)
+        return self._apply(scope, task_id, version, changes, details, actor)
 
     def _apply(
         self,
@@ -488,15 +543,36 @@ class TaskService:
         version: int,
         changes: dict[str, object],
         details: TaskDetails | None = None,
+        actor: UUID | None = None,
     ) -> Task:
         conditions = (tasks.c.workspace_id == scope, tasks.c.id == task_id)
         with self.engine.begin() as connection:
+            project_access = None
+            if details is not None and "project_id" in changes:
+                # Check both ends of a reassignment. Omitted project fields leave the link alone
+                # and allow existing clients to continue editing workspace-owned task details.
+                if actor is None:
+                    raise ProjectNotFound
+                visible = visible_project_choices(scope, actor).subquery()
+                visible_ids = select(visible.c.id)
+                if (
+                    details.project_id is not None
+                    and connection.scalar(visible_ids.where(visible.c.id == details.project_id))
+                    is None
+                ):
+                    raise ProjectNotFound
+                project_access = or_(
+                    tasks.c.project_id.is_(None), tasks.c.project_id.in_(visible_ids)
+                )
             if details is not None and "parent_id" in changes:
                 check_parent(connection, scope, task_id, details.parent_id)
+            writable = [*conditions, tasks.c.version == version, tasks.c.archived_at.is_(None)]
+            if project_access is not None:
+                writable.append(project_access)
             row = (
                 connection.execute(
                     update(tasks)
-                    .where(*conditions, tasks.c.version == version, tasks.c.archived_at.is_(None))
+                    .where(*writable)
                     .values(
                         **changes,
                         version=tasks.c.version + 1,
@@ -525,10 +601,12 @@ class TaskService:
                         )
                 return load_task(connection, scope, task_id)
             current = connection.execute(
-                select(tasks.c.archived_at).where(*conditions)
+                select(tasks.c.archived_at, tasks.c.version).where(*conditions)
             ).one_or_none()
             if current is None:
                 raise TaskNotFound
             if current.archived_at is not None:
                 raise ArchivedTask
+            if project_access is not None and current.version == version:
+                raise ProjectNotFound
             raise VersionConflict
