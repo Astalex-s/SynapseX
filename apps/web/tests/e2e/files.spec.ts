@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("uploads a file and displays its quarantine status", async ({ page }) => {
   const root = "**/api/v1/workspaces/example";
-  const file = { id: "sample", name: "plan.txt", size: 4, media_type: "text/plain" };
+  const file = { id: "sample", name: "plan.txt", size: 4, media_type: "text/plain", state: "quarantined" };
   let uploaded = false;
   await page.route(root, (route) => route.fulfill({ json: { name: "Пространство", role: "owner" } }));
   await page.route(root + "/notes?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
@@ -18,6 +18,10 @@ test("uploads a file and displays its quarantine status", async ({ page }) => {
     uploaded = true;
     return route.fulfill({ status: 201, json: file });
   });
+  await page.route(root + "/files/sample/scan", (route) =>
+    route.fulfill({ json: { ...file, state: "clean" } }));
+  await page.route(root + "/files/sample/content", (route) =>
+    route.fulfill({ body: "plan", contentType: "application/octet-stream" }));
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/workspace/example#knowledge");
   await page.getByRole("button", { name: "Файлы", exact: true }).click();
@@ -27,5 +31,10 @@ test("uploads a file and displays its quarantine status", async ({ page }) => {
   await page.getByRole("button", { name: "Загрузить в карантин" }).click();
   await expect(page.getByText("Файл помещён в карантин.")).toBeVisible();
   await expect(page.getByText("plan.txt", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Скачать" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Проверить «plan.txt»" }).click();
+  await expect(page.getByRole("link", { name: "Скачать" })).toBeVisible();
+  await page.getByRole("button", { name: "Предпросмотр", exact: true }).click();
+  await expect(page.getByText("plan", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });

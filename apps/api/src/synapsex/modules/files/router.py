@@ -1,5 +1,5 @@
 from typing import Annotated
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Request, Response
@@ -12,7 +12,15 @@ from synapsex.modules.planning.inbox import IdempotencyConflict
 from synapsex.modules.planning.router import IdempotencyKey, PageLimit, authorize_workspace
 
 from .inspection import MAX_FILE_BYTES, InvalidFile
-from .quarantine import FilePage, Quarantine, QuarantinedFile
+from .quarantine import (
+    FileIntegrityError,
+    FileNotClean,
+    FileNotFound,
+    FilePage,
+    Quarantine,
+    QuarantinedFile,
+)
+from .scanner import ScanUnavailable
 
 
 def files_router(
@@ -40,6 +48,60 @@ def files_router(
     ) -> FilePage:
         authorize_workspace(identity, scope, cookie, origin)
         return service(response).list(scope, after, limit)
+
+    @router.post("/{file_id}/scan", operation_id="scan_file")
+    def scan_file(
+        scope: UUID,
+        file_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> QuarantinedFile:
+        authorize_workspace(identity, scope, cookie, origin, (request_origin, csrf))
+        try:
+            return service(response).scan(scope, file_id)
+        except FileNotFound as error:
+            raise ApiProblem(404, "file_not_found", "Файл не найден") from error
+        except (ScanUnavailable, FileIntegrityError, OSError) as error:
+            raise ApiProblem(503, "file_scan_unavailable", "Не удалось проверить файл") from error
+
+    @router.get(
+        "/{file_id}/content",
+        operation_id="download_clean_file",
+        response_class=Response,
+        responses={
+            **problem_responses(409),
+            200: {
+                "content": {
+                    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+                }
+            },
+        },
+    )
+    def download_file(scope: UUID, file_id: UUID, cookie: SessionCookie = None) -> Response:
+        authorize_workspace(identity, scope, cookie, origin)
+        response = Response()
+        try:
+            record, data = service(response).download(scope, file_id)
+        except FileNotFound as error:
+            raise ApiProblem(404, "file_not_found", "Файл не найден") from error
+        except FileNotClean as error:
+            raise ApiProblem(409, "file_not_clean", "Файл недоступен для скачивания") from error
+        except (FileIntegrityError, OSError) as error:
+            raise ApiProblem(
+                503, "file_content_unavailable", "Содержимое файла недоступно"
+            ) from error
+        encoded_name = quote(record.name, safe="")
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.post(
         "",

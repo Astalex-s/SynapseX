@@ -16,6 +16,7 @@ from synapsex.modules.crm.orders import OrderService
 from synapsex.modules.crm.router import client_router, order_router
 from synapsex.modules.files.quarantine import Quarantine
 from synapsex.modules.files.router import files_router
+from synapsex.modules.files.scanner import ClamScanner
 from synapsex.modules.knowledge.article_router import article_router
 from synapsex.modules.knowledge.articles import Articles
 from synapsex.modules.knowledge.notes import Notes
@@ -81,8 +82,12 @@ app.include_router(
 app.include_router(project_router(identity, projects, public_origin, tasks))
 app.include_router(search_router(identity, engine, public_origin))
 quarantine_root = environ.get("SYNAPSEX_QUARANTINE_ROOT")
+scanner_host = environ.get("SYNAPSEX_CLAMD_HOST")
+scanner = ClamScanner(scanner_host) if scanner_host else None
 quarantine = (
-    Quarantine(engine, Path(quarantine_root)) if engine is not None and quarantine_root else None
+    Quarantine(engine, Path(quarantine_root), scanner)
+    if engine is not None and quarantine_root
+    else None
 )
 app.include_router(files_router(identity, quarantine, public_origin))
 app.include_router(

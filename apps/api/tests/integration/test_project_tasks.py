@@ -18,6 +18,7 @@ from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderService
 from synapsex.modules.files.quarantine import Quarantine, files
 from synapsex.modules.files.router import files_router
+from synapsex.modules.files.scanner import ScanUnavailable, ScanVerdict
 from synapsex.modules.knowledge.article_router import article_router
 from synapsex.modules.knowledge.articles import Articles, versions
 from synapsex.modules.knowledge.articles import items as knowledge_items
@@ -91,7 +92,7 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
     api.include_router(note_router(identity, Notes(runtime), ORIGIN))
     api.include_router(article_router(identity, Articles(runtime), ORIGIN))
     api.include_router(search_router(identity, runtime, ORIGIN))
-    api.include_router(files_router(identity, Quarantine(runtime, tmp_path), ORIGIN))
+    api.include_router(files_router(identity, Quarantine(runtime, tmp_path, scan_fixture), ORIGIN))
     api.include_router(task_router(identity, planning, ORIGIN))
     api.include_router(project_router(identity, project_service, ORIGIN, planning))
     root = f"/api/v1/workspaces/{scope}"
@@ -137,6 +138,35 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             assert left.get(files_url).json()["items"] == [valid.json()]
             assert right.get(f"/api/v1/workspaces/{other_scope}/files").json()["items"] == []
             assert len(list(tmp_path.glob("*/*"))) == 1
+            file_url = f"{files_url}/{valid.json()['id']}"
+            assert left.get(f"{file_url}/content").status_code == 409
+            assert left.post(f"{file_url}/scan", headers=left_auth).json()["state"] == "clean"
+            download = left.get(f"{file_url}/content")
+            assert (
+                download.content == b"plan"
+                and download.headers["X-Content-Type-Options"] == "nosniff"
+            )
+            assert (
+                right.get(
+                    f"/api/v1/workspaces/{other_scope}/files/{valid.json()['id']}/content"
+                ).status_code
+                == 404
+            )
+            for content, status in ((b"blocked", 200), (b"scanner unavailable", 503)):
+                new_file = left.post(
+                    files_url,
+                    content=content,
+                    headers={
+                        **upload_headers,
+                        "Idempotency-Key": str(uuid4()),
+                    },
+                ).json()
+                path = f"{files_url}/{new_file['id']}"
+                result = left.post(f"{path}/scan", headers=left_auth)
+                assert result.status_code == status
+                if status == 200:
+                    assert result.json()["state"] == "rejected"
+                assert left.get(f"{path}/content").status_code == 409
             found = left.get(search_url, params={"query": "draft", "limit": 1})
             assert found.status_code == 200 and found.headers["Cache-Control"] == "no-store"
             first = found.json()
@@ -317,6 +347,12 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             conn.execute(delete(users).where(users.c.id.in_(actors)))
         runtime.dispose()
         owner.dispose()
+
+
+def scan_fixture(data: bytes) -> ScanVerdict:
+    if data == b"scanner unavailable":
+        raise ScanUnavailable
+    return "rejected" if data == b"blocked" else "clean"
 
 
 def assert_articles(
