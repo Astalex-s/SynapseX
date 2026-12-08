@@ -64,3 +64,17 @@ project_milestones = Table(
     CheckConstraint("version > 0 AND updated_at >= created_at", name="milestone_version"),
     Index("ix_milestones_project_recent", "workspace_id", "project_id", "created_at", "id"),
 )
+
+project_members = Table(
+    "project_members",
+    metadata,
+    Column("workspace_id", Uuid, primary_key=True),
+    Column("project_id", Uuid, primary_key=True),
+    Column("user_id", Uuid, primary_key=True),
+    ForeignKeyConstraint(["workspace_id", "project_id"], ["projects.workspace_id", "projects.id"]),
+    ForeignKeyConstraint(
+        ["workspace_id", "user_id"],
+        ["memberships.workspace_id", "memberships.user_id"],
+        ondelete="CASCADE",
+    ),
+)

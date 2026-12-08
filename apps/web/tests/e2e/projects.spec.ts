@@ -2,6 +2,37 @@ import { expect, test } from "@playwright/test";
 
 test.use({ viewport: { width: 320, height: 720 }, hasTouch: true, colorScheme: "dark" });
 
+test("the owner confirms project access with a password and a viewer has no management controls", async ({ page }) => {
+  const root = "**/api/v1/workspaces/example";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const endpoint = `${root}/projects/${id}`;
+  let owner = true;
+  await page.route(root, (route) => route.fulfill({ json: { name: "Пространство", role: "member" } }));
+  await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route(endpoint, (route) => route.fulfill({ json: { id, name: "Проект", project_owner: owner } }));
+  await page.route(endpoint + "/upcoming-tasks?*", (route) => route.fulfill({ json: [] }));
+  await page.route(endpoint + "/milestones", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.route(endpoint + "/access", (route) => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataJSON()).toEqual({
+      email: "member@example.test", password: "synthetic", grant: true,
+    });
+    return route.fulfill({ body: "null", contentType: "application/json" });
+  });
+  await page.goto(`/workspace/example#projects/${id}`);
+  await page.getByText("Управление доступом").click();
+  await page.getByLabel("Email участника рабочего пространства").fill("member@example.test");
+  await page.getByLabel("Ваш текущий пароль").fill("synthetic");
+  await page.getByRole("button", { name: "Подтвердить" }).click();
+  await expect(page.getByText("Доступ на просмотр выдан.")).toBeVisible();
+  await expect(page.getByLabel("Ваш текущий пароль")).toHaveValue("");
+  owner = false;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Проект", exact: true })).toBeVisible();
+  await expect(page.getByText("Управление доступом")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Архивировать проект" })).toHaveCount(0);
+});
+
 test("moves a project to the archive and restores it", async ({ page }) => {
   const root = "**/api/v1/workspaces/example";
   const id = "00000000-0000-4000-8000-000000000001";

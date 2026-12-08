@@ -31,6 +31,7 @@ class ProjectSummary(BaseModel):
     order_id: UUID | None
     name: str
     created_at: UtcDateTime
+    project_owner: bool = True
 
 
 class Project(ProjectSummary):
@@ -123,7 +124,7 @@ class ProjectService:
                 row = (
                     connection.execute(
                         select(projects).where(
-                            project_access(scope, actor),
+                            project_access(scope, actor, write=True),
                             project.order_id == order_id,
                         )
                     )
@@ -148,12 +149,14 @@ class ProjectService:
             )
         if row is None:
             raise ProjectNotFound
-        return Project.model_validate(row)
+        return Project.model_validate(row).model_copy(
+            update={"project_owner": row.creator_id == actor}
+        )
 
     def set_archived(
         self, scope: UUID, actor: UUID, project_id: UUID, version: int, archived: bool
     ) -> Project:
-        access = (project_access(scope, actor), project.id == project_id)
+        access = (project_access(scope, actor, write=True), project.id == project_id)
         with self.engine.begin() as connection:
             row = (
                 connection.execute(select(projects).where(*access).with_for_update())
@@ -185,7 +188,13 @@ class ProjectService:
     ) -> ProjectPage:
         group = project.archived_at.is_not(None) if archived else project.archived_at.is_(None)
         access = and_(project_access(scope, actor), group)
-        query = select(project.id, project.order_id, project.name, project.created_at).where(access)
+        query = select(
+            project.id,
+            project.order_id,
+            project.name,
+            project.created_at,
+            (project.creator_id == actor).label("project_owner"),
+        ).where(access)
         with self.engine.connect() as connection:
             if after is not None:
                 cursor = connection.execute(

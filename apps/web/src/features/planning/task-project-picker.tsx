@@ -56,7 +56,7 @@ export function TaskProjectPicker({ workspaceId, taskId, value, disabled, onChan
   }
 
   const selected = value === undefined ? current?.id ?? "" : value ?? "";
-  const items = page?.items ?? [];
+  const items = page?.items.filter((item) => item.project_owner !== false) ?? [];
   return <>
     <label>Проект <select value={selected} disabled={disabled || busy || !page}
       onChange={(event) => onChange(event.target.value || null)}>

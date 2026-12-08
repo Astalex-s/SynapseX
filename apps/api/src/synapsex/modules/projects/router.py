@@ -19,6 +19,7 @@ from synapsex.modules.planning.router import (
 from synapsex.modules.planning.tasks import ProjectUpcomingTask, TaskService
 
 from .access import ProjectNotFound
+from .members import ProjectMemberChange, WorkspaceMemberNotFound, change_project_access
 from .milestones import (
     InvalidMilestoneCursor,
     Milestone,
@@ -112,6 +113,30 @@ def project_router(
             raise ApiProblem(409, "version_conflict", "Проект уже изменился") from error
         response.headers["ETag"] = f'"{project.version}"'
         return project
+
+    @router.put("/{project_id}/access", operation_id="change_project_access")
+    def update_access(
+        workspace_id: UUID,
+        project_id: UUID,
+        payload: ProjectMemberChange,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> None:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        if identity is None or not identity.verify_current_password(
+            actor, payload.password.get_secret_value()
+        ):
+            raise ApiProblem(403, "reauth_failed", "Текущий пароль не подтверждён")
+        try:
+            change_project_access(service.engine, workspace_id, actor, project_id, payload)
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        except WorkspaceMemberNotFound as error:
+            raise ApiProblem(
+                404, "workspace_member_not_found", "Участник пространства не найден"
+            ) from error
 
     @router.get("/{project_id}/upcoming-tasks", operation_id="list_project_upcoming_tasks")
     def upcoming_tasks(

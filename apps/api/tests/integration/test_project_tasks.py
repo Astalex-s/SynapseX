@@ -188,6 +188,35 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             assert restored.status_code == 200 and restored.json()["archived_at"] is None
             assert left.get(f"{project_url}/milestones").json() == before
             assert left.get(overview).json() == items
+            access_url = f"{project_url}/access"
+            change_access = {"email": f"{peer}@example.test", "password": PASSWORD, "grant": True}
+            assert (
+                left.put(
+                    access_url, json={**change_access, "password": "wrong"}, headers=left_auth
+                ).status_code
+                == 403
+            )
+            for _ in range(2):
+                assert (
+                    left.put(access_url, json=change_access, headers=left_auth).status_code == 200
+                )
+            assert right.get(project_url).json()["project_owner"] is False
+            assert right.get(overview).json() == items
+            assert right.get(f"{project_url}/milestones").json() == before
+            assert (
+                right.patch(
+                    archive_url, json={"archived": True}, headers={**right_auth, "If-Match": '"3"'}
+                ).status_code
+                == 404
+            )
+            assert right.put(access_url, json=change_access, headers=right_auth).status_code == 404
+            assert (
+                left.put(
+                    access_url, json={**change_access, "grant": False}, headers=left_auth
+                ).status_code
+                == 200
+            )
+            assert right.get(project_url).status_code == 404
             assert (
                 left.patch(
                     f"{task}/details",

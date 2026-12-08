@@ -7,6 +7,7 @@ import { localDay } from "../../shared/local-day";
 import common from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import { ProjectMilestones } from "./project-milestones";
+import { ProjectAccess } from "./project-access";
 import styles from "./projects.module.css";
 
 type Project = components["schemas"]["Project"];
@@ -67,7 +68,7 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
     {project && <>
       <div className={styles.toolbar}>
         <h2>{project.name}</h2>
-        {canEdit && <IconAction icon={project.archived_at ? "restore" : "archive"}
+        {canEdit && project.project_owner !== false && <IconAction icon={project.archived_at ? "restore" : "archive"}
           label={project.archived_at ? "Восстановить проект" : "Архивировать проект"}
           disabled={archiveBusy || conflict} onClick={() => void toggleArchive(project)} />}
       </div>
@@ -82,7 +83,8 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
       {project.order_id && <a href={`#clients/${project.order_id}`}>Открыть исходный заказ</a>}
       {project.description && <p>{project.description}</p>}
       <ProjectUpcoming url={url} />
-      <ProjectMilestones url={`${url}/milestones`} canEdit={canEdit} />
+      <ProjectMilestones url={`${url}/milestones`} canEdit={canEdit && project.project_owner !== false} />
+      {canEdit && project.project_owner !== false && <ProjectAccess url={`${url}/access`} />}
     </>}
   </section>;
 }

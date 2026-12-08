@@ -285,8 +285,8 @@ class TaskService:
             return load_task(connection, scope, task_id)
 
     def get_project(self, scope: UUID, actor: UUID, task_id: UUID) -> TaskProject | None:
-        # A workspace member can read the original task without seeing another user's project.
-        visible = visible_project_choices(scope, actor).subquery()
+        # The task editor only exposes links the current user can change.
+        visible = visible_project_choices(scope, actor, write=True).subquery()
         query = (
             select(visible.c.id, visible.c.name)
             .select_from(tasks.outerjoin(visible, tasks.c.project_id == visible.c.id))
@@ -553,7 +553,7 @@ class TaskService:
                 # and allow existing clients to continue editing workspace-owned task details.
                 if actor is None:
                     raise ProjectNotFound
-                visible = visible_project_choices(scope, actor).subquery()
+                visible = visible_project_choices(scope, actor, write=True).subquery()
                 visible_ids = select(visible.c.id)
                 if (
                     details.project_id is not None

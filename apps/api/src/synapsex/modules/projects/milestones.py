@@ -54,10 +54,14 @@ class InvalidMilestoneCursor(Exception):
 milestone = project_milestones.c
 
 
-def require_project(connection: Connection, scope: UUID, actor: UUID, project_id: UUID) -> None:
+def require_project(
+    connection: Connection, scope: UUID, actor: UUID, project_id: UUID, *, write: bool = False
+) -> None:
     if (
         connection.scalar(
-            select(projects.c.id).where(project_access(scope, actor), projects.c.id == project_id)
+            select(projects.c.id).where(
+                project_access(scope, actor, write=write), projects.c.id == project_id
+            )
         )
         is None
     ):
@@ -104,7 +108,7 @@ class MilestoneService:
     ) -> Milestone:
         now = datetime.now(UTC)
         with self.engine.begin() as connection:
-            require_project(connection, scope, actor, project_id)
+            require_project(connection, scope, actor, project_id, write=True)
             row = (
                 connection.execute(
                     insert(project_milestones)
@@ -157,7 +161,7 @@ class MilestoneService:
             milestone.id == milestone_id,
         )
         with self.engine.begin() as connection:
-            require_project(connection, scope, actor, project_id)
+            require_project(connection, scope, actor, project_id, write=True)
             row = (
                 connection.execute(select(project_milestones).where(*conditions).with_for_update())
                 .mappings()

@@ -2,8 +2,18 @@ import pytest
 from pydantic import ValidationError
 
 from synapsex.modules.planning.tasks import TaskDetails
+from synapsex.modules.projects.members import ProjectMemberChange
 from synapsex.modules.projects.milestones import MilestoneChange, MilestoneInput
 from synapsex.modules.projects.service import ProjectArchive, ProjectInput
+
+
+def test_access_change_requires_password_and_explicit_action() -> None:
+    request = {"email": "member@example.test", "password": "synthetic", "grant": False}
+    assert ProjectMemberChange.model_validate(request).grant is False
+    with pytest.raises(ValidationError):
+        ProjectMemberChange.model_validate({**request, "password": ""})
+    with pytest.raises(ValidationError):
+        ProjectMemberChange.model_validate({**request, "grant": "false"})
 
 
 def test_project_archive_requires_an_explicit_boolean() -> None:
