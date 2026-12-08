@@ -101,7 +101,7 @@ export function Articles({ workspaceId, canEdit }: { workspaceId: string; canEdi
   </section>;
 }
 
-function ArticleDialog({ url, id, canEdit, onClose, onSave }: {
+export function ArticleDialog({ url, id, canEdit, onClose, onSave }: {
   url: string; id: string | null; canEdit: boolean; onClose: () => void; onSave: () => void;
 }) {
   const endpoint = id ? `${url}/${encodeURIComponent(id)}` : url;

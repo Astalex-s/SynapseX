@@ -12,5 +12,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY migrations ./migrations
+RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/synapsex/quarantine
 USER 10001:10001
 CMD ["/app/.venv/bin/python", "-m", "uvicorn", "synapsex.bootstrap.app:app", "--host", "0.0.0.0", "--port", "8000"]

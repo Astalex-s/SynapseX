@@ -1,6 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,11 +16,14 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.files.quarantine import Quarantine, files
+from synapsex.modules.files.router import files_router
 from synapsex.modules.knowledge.article_router import article_router
 from synapsex.modules.knowledge.articles import Articles, versions
 from synapsex.modules.knowledge.articles import items as knowledge_items
 from synapsex.modules.knowledge.notes import Notes, notes
 from synapsex.modules.knowledge.router import note_router
+from synapsex.modules.knowledge.search import search_router
 from synapsex.modules.planning.router import task_router
 from synapsex.modules.planning.schema import tasks
 from synapsex.modules.planning.tasks import TaskService
@@ -31,7 +35,7 @@ ORIGIN = "https://synapsex.test"
 PASSWORD = "synthetic-project-task-password"
 
 
-def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None:
+def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path: Path) -> None:
     owner_url = os.getenv("SYNAPSEX_TEST_MIGRATION_DATABASE_URL")
     runtime_url = os.getenv("SYNAPSEX_TEST_DATABASE_URL")
     if not owner_url or not runtime_url:
@@ -86,6 +90,8 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
     api.include_router(identity_router(identity, ORIGIN))
     api.include_router(note_router(identity, Notes(runtime), ORIGIN))
     api.include_router(article_router(identity, Articles(runtime), ORIGIN))
+    api.include_router(search_router(identity, runtime, ORIGIN))
+    api.include_router(files_router(identity, Quarantine(runtime, tmp_path), ORIGIN))
     api.include_router(task_router(identity, planning, ORIGIN))
     api.include_router(project_router(identity, project_service, ORIGIN, planning))
     root = f"/api/v1/workspaces/{scope}"
@@ -106,6 +112,54 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             )
             assert_notes(
                 left, right, f"{root}/notes", f"/api/v1/workspaces/{other_scope}/notes", left_auth
+            )
+            search_url = f"{root}/search"
+            files_url = f"{root}/files"
+            upload_headers = {
+                **left_auth,
+                "Content-Type": "application/octet-stream",
+                "Idempotency-Key": str(uuid4()),
+                "X-File-Name": "plan.txt",
+            }
+            valid = left.post(files_url, content=b"plan", headers=upload_headers)
+            assert valid.status_code == 201 and valid.json()["size"] == 4
+            assert (
+                left.post(files_url, content=b"plan", headers=upload_headers).json() == valid.json()
+            )
+            assert (
+                left.post(
+                    files_url,
+                    content=b"plan",
+                    headers={**upload_headers, "X-File-Name": "../plan.txt"},
+                ).status_code
+                == 422
+            )
+            assert left.get(files_url).json()["items"] == [valid.json()]
+            assert right.get(f"/api/v1/workspaces/{other_scope}/files").json()["items"] == []
+            assert len(list(tmp_path.glob("*/*"))) == 1
+            found = left.get(search_url, params={"query": "draft", "limit": 1})
+            assert found.status_code == 200 and found.headers["Cache-Control"] == "no-store"
+            first = found.json()
+            cursor = first["next_cursor"]
+            second = left.get(
+                search_url,
+                params={
+                    "query": "draft",
+                    "limit": 1,
+                    "after_id": cursor["id"],
+                    "after_kind": cursor["kind"],
+                },
+            ).json()
+            assert first["items"][0]["id"] != second["items"][0]["id"]
+            assert (
+                right.get(
+                    f"/api/v1/workspaces/{other_scope}/search", params={"query": "draft"}
+                ).json()["items"]
+                == []
+            )
+            assert (
+                left.get(search_url, params={"query": "согласования"}).json()["items"][0]["kind"]
+                == "article"
             )
             project = new_project(left, f"{root}/projects", left_auth)
             peer_project = new_project(right, f"{root}/projects", right_auth)
@@ -248,6 +302,7 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             ]
     finally:
         with owner.begin() as conn:
+            conn.execute(delete(files).where(files.c.workspace_id.in_(scopes)))
             conn.execute(delete(versions).where(versions.c.workspace_id.in_(scopes)))
             conn.execute(delete(knowledge_items).where(knowledge_items.c.workspace_id.in_(scopes)))
             conn.execute(delete(notes).where(notes.c.workspace_id.in_(scopes)))

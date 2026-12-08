@@ -3,6 +3,7 @@ from sqlalchemy import create_engine, pool
 
 from synapsex.identity.database import database_url
 from synapsex.modules.crm.schema import orders
+from synapsex.modules.files.quarantine import files
 from synapsex.modules.knowledge.articles import items
 from synapsex.modules.knowledge.notes import notes
 from synapsex.modules.notifications.schema import task_reminders
@@ -20,6 +21,7 @@ metadata = list(
             projects.metadata,
             notes.metadata,
             items.metadata,
+            files.metadata,
         )
     )
 )

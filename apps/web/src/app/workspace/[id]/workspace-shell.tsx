@@ -11,7 +11,7 @@ import { FocusTimer } from "../../../features/planning/focus-timer";
 import { Notifications } from "../../../features/planning/notifications";
 import { Crm } from "../../../features/crm/orders";
 import { Projects } from "../../../features/projects/projects";
-import { WorkspaceNotes } from "../../../features/knowledge/notes";
+import { Knowledge } from "../../../features/knowledge/knowledge";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import { PaneDivider } from "../../../shared/pane-divider";
 import styles from "./workspace.module.css";
@@ -313,7 +313,7 @@ export function WorkspaceShell({ id }: { id: string }) {
           ) : current === "projects" ? (
             <Projects workspaceId={id} projectId={record?.[2]} canEdit={workspace.canEdit} />
           ) : current === "knowledge" ? (
-            <WorkspaceNotes key={id} workspaceId={id} canEdit={workspace.canEdit} />
+            <Knowledge key={id} workspaceId={id} canEdit={workspace.canEdit} />
           ) : (
             <p className={styles.muted}>Раздел пока недоступен.</p>
           )}

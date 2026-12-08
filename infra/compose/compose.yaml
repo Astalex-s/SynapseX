@@ -12,6 +12,10 @@ services:
   api:
     build:
       context: ../../apps/api
+    environment:
+      SYNAPSEX_QUARANTINE_ROOT: /var/lib/synapsex/quarantine
+    volumes:
+      - file_quarantine:/var/lib/synapsex/quarantine
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2).close()"]
       interval: 5s
@@ -33,3 +37,5 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+volumes:
+  file_quarantine:

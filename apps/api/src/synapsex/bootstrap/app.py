@@ -1,5 +1,6 @@
 from datetime import timedelta
 from os import environ
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Response
@@ -13,10 +14,13 @@ from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.clients import ClientService
 from synapsex.modules.crm.orders import OrderService
 from synapsex.modules.crm.router import client_router, order_router
+from synapsex.modules.files.quarantine import Quarantine
+from synapsex.modules.files.router import files_router
 from synapsex.modules.knowledge.article_router import article_router
 from synapsex.modules.knowledge.articles import Articles
 from synapsex.modules.knowledge.notes import Notes
 from synapsex.modules.knowledge.router import note_router
+from synapsex.modules.knowledge.search import search_router
 from synapsex.modules.notifications.reminders import ReminderService
 from synapsex.modules.planning.calendar_events import CalendarEventService
 from synapsex.modules.planning.focus import FocusService
@@ -75,6 +79,12 @@ app.include_router(
     note_router(identity, Notes(engine) if engine is not None else None, public_origin)
 )
 app.include_router(project_router(identity, projects, public_origin, tasks))
+app.include_router(search_router(identity, engine, public_origin))
+quarantine_root = environ.get("SYNAPSEX_QUARANTINE_ROOT")
+quarantine = (
+    Quarantine(engine, Path(quarantine_root)) if engine is not None and quarantine_root else None
+)
+app.include_router(files_router(identity, quarantine, public_origin))
 app.include_router(
     article_router(identity, Articles(engine) if engine is not None else None, public_origin)
 )
