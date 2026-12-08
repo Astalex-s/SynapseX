@@ -30,6 +30,7 @@ test("retries project creation and navigates between a project and its source or
   await page.route(routes + "/" + projectId, (route) => route.fulfill({ json: personal }));
   await page.route(routes + "/" + orderProjectId, (route) => route.fulfill({ json: converted }));
   await page.route(routes + "/*/upcoming-tasks?*", (route) => route.fulfill({ json: [] }));
+  await page.route(routes + "/*/milestones", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
   await page.route(routes + "/from-order/" + orderId, (route) => {
     expect(route.request().method()).toBe("POST");
     expect(route.request().headers()["x-csrf-token"]).toBe("synthetic");
@@ -82,6 +83,8 @@ test("updates a task's project and shows it among upcoming project tasks", async
   }));
   await page.route(scope + "/projects", (route) => route.fulfill({ json: { items: [project], next_cursor: null } }));
   await page.route(scope + "/projects/" + projectId, (route) => route.fulfill({ json: project }));
+  await page.route(scope + "/projects/" + projectId + "/milestones",
+    (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
   await page.route(scope + "/projects/" + projectId + "/upcoming-tasks?*", (route) => route.fulfill({
     json: linked ? [{ id: task.id, title: task.title, day: task.start_date }] : [],
   }));
@@ -120,4 +123,71 @@ test("updates a task's project and shows it among upcoming project tasks", async
   await expect(projectField).toBeHidden();
   await page.goto(`/workspace/example#projects/${projectId}`);
   await expect(upcoming.getByText("Нет открытых задач с датой на сегодня или позже.")).toBeVisible();
+});
+
+test("adds and completes a milestone with retry and stale-version recovery", async ({ page }) => {
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const milestoneId = "00000000-0000-4000-8000-000000000002";
+  const projectApi = `**/api/v1/workspaces/example/projects/${projectId}`;
+  const title = "Согласование макета";
+  const due = "2026-12-18";
+  const now = "2026-12-08T05:00:00Z";
+  let key: string | undefined;
+  let milestone: { id: string; title: string; due_date: string; completed_at: string | null; version: number } | undefined;
+  await page.route("**/api/v1/workspaces/example", (route) => route.fulfill({ json: { name: "Пространство", role: "owner" } }));
+  await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route(projectApi, (route) => route.fulfill({ json: {
+    id: projectId, name: "Запуск", description: "", order_id: null, created_at: now,
+  } }));
+  await page.route(projectApi + "/upcoming-tasks?*", (route) => route.fulfill({ json: [] }));
+  await page.route(projectApi + "/milestones", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { items: milestone ? [milestone] : [], next_cursor: null } });
+    const sentKey = route.request().headers()["idempotency-key"];
+    expect(sentKey).toBeTruthy();
+    expect(route.request().postDataJSON()).toEqual({ title, due_date: due });
+    if (!key) {
+      key = sentKey;
+      return route.fulfill({ status: 503 });
+    }
+    expect(sentKey).toBe(key);
+    milestone = { id: milestoneId, title, due_date: due, completed_at: null, version: 1 };
+    return route.fulfill({ status: 201, json: milestone });
+  });
+  await page.route(projectApi + "/milestones/" + milestoneId, (route) => {
+    if (!milestone) throw new Error("Missing milestone fixture");
+    const version = route.request().headers()["if-match"];
+    if (milestone.version === 1) {
+      expect(version).toBe('"1"');
+      milestone = { ...milestone, version: 2 };
+      return route.fulfill({ status: 409 });
+    }
+    expect(version).toBe(`"${milestone.version}"`);
+    const { completed } = route.request().postDataJSON();
+    milestone = { ...milestone, version: milestone.version + 1, completed_at: completed ? now : null };
+    return route.fulfill({ json: milestone });
+  });
+
+  await page.goto(`/workspace/example#projects/${projectId}`);
+  const region = page.getByRole("region", { name: "Этапы проекта" });
+  await expect(region.getByText("Этапов пока нет.")).toBeVisible();
+  await region.getByRole("button", { name: "Добавить этап" }).press("Enter");
+  await region.getByLabel("Название этапа").fill(title);
+  await region.getByLabel("Срок этапа").fill(due);
+  const save = region.getByRole("button", { name: "Сохранить этап" });
+  await save.click();
+  await expect(region.getByRole("alert")).toBeVisible();
+  await expect(region.getByLabel("Название этапа")).toHaveValue(title);
+  await save.click();
+  await expect(region.getByText("Этап добавлен.")).toBeVisible();
+  const finish = region.getByRole("button", { name: `Завершить этап «${title}»` });
+  await finish.click();
+  await expect(region.getByRole("alert")).toBeVisible();
+  await region.getByRole("button", { name: "Обновить этапы" }).click();
+  await finish.click();
+  await expect(region.getByText("Завершён", { exact: true })).toBeVisible();
+  await expect(region.locator("time")).toHaveAttribute("datetime", due);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.setViewportSize({ width: 2560, height: 1000 });
+  await region.getByRole("button", { name: `Вернуть в работу «${title}»` }).click();
+  await expect(region.getByText("В работе", { exact: true })).toBeVisible();
 });

@@ -1,4 +1,5 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -18,7 +19,7 @@ from synapsex.modules.planning.router import task_router
 from synapsex.modules.planning.schema import tasks
 from synapsex.modules.planning.tasks import TaskService
 from synapsex.modules.projects.router import project_router
-from synapsex.modules.projects.schema import projects
+from synapsex.modules.projects.schema import project_milestones, projects
 from synapsex.modules.projects.service import ProjectService
 
 ORIGIN = "https://synapsex.test"
@@ -92,6 +93,14 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             project = new_project(left, f"{root}/projects", left_auth)
             peer_project = new_project(right, f"{root}/projects", right_auth)
             outside = new_project(right, f"/api/v1/workspaces/{other_scope}/projects", right_auth)
+            assert_milestones(
+                left,
+                right,
+                f"{root}/projects/{project}/milestones",
+                f"{root}/projects/{peer_project}/milestones",
+                left_auth,
+                right_auth,
+            )
             assert left.get(f"{task}/project").json() is None
             for denied in (outside, peer_project):
                 result = left.patch(
@@ -166,6 +175,9 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
     finally:
         with owner.begin() as conn:
             conn.execute(delete(tasks).where(tasks.c.workspace_id.in_(scopes)))
+            conn.execute(
+                delete(project_milestones).where(project_milestones.c.workspace_id.in_(scopes))
+            )
             conn.execute(delete(projects).where(projects.c.workspace_id.in_(scopes)))
             conn.execute(delete(sessions).where(sessions.c.user_id.in_(actors)))
             conn.execute(delete(memberships).where(memberships.c.user_id.in_(actors)))
@@ -195,3 +207,72 @@ def new_project(client: TestClient, url: str, auth: dict[str, str]) -> str:
     assert response.status_code == 201
     project_id: str = response.json()["id"]
     return project_id
+
+
+def assert_milestones(
+    left: TestClient,
+    right: TestClient,
+    url: str,
+    peer_url: str,
+    left_auth: dict[str, str],
+    right_auth: dict[str, str],
+) -> None:
+    key = str(uuid4())
+    headers = {**left_auth, "Idempotency-Key": key}
+    payload = {"title": "  Publish draft  ", "due_date": "2092-01-03"}
+    assert left.get(url).json() == {"items": [], "next_cursor": None}
+    assert left.post(url, json=payload, headers={"Idempotency-Key": key}).status_code == 403
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(left.post, url, json=payload, headers=headers) for _ in range(2)]
+        first, replay = [job.result(timeout=10) for job in jobs]
+    assert first.status_code == replay.status_code == 201
+    item = first.json()
+    assert replay.json() == item and item["title"] == "Publish draft"
+    assert first.headers["ETag"] == '"1"' and first.headers["Cache-Control"] == "no-store"
+    assert (
+        left.post(url, json={**payload, "title": "Different"}, headers=headers).status_code == 409
+    )
+    assert right.get(url).status_code == 404
+    assert (
+        right.post(url, json=payload, headers={**right_auth, "Idempotency-Key": key}).status_code
+        == 404
+    )
+    endpoint = f"{url}/{item['id']}"
+    assert (
+        right.patch(
+            endpoint, json={"completed": True}, headers={**right_auth, "If-Match": '"1"'}
+        ).status_code
+        == 404
+    )
+    assert (
+        right.patch(
+            f"{peer_url}/{item['id']}",
+            json={"completed": True},
+            headers={**right_auth, "If-Match": '"1"'},
+        ).status_code
+        == 404
+    )
+    assert left.patch(endpoint, json={"completed": True}, headers=left_auth).status_code == 428
+    finished = left.patch(
+        endpoint, json={"completed": True}, headers={**left_auth, "If-Match": '"1"'}
+    )
+    assert finished.status_code == 200 and finished.headers["ETag"] == '"2"'
+    assert finished.json()["completed_at"] is not None
+    assert left.post(url, json=payload, headers=headers).json() == finished.json()
+    assert (
+        left.patch(
+            endpoint, json={"completed": False}, headers={**left_auth, "If-Match": '"1"'}
+        ).status_code
+        == 409
+    )
+    reopened = left.patch(
+        endpoint, json={"completed": False}, headers={**left_auth, "If-Match": '"2"'}
+    )
+    assert reopened.status_code == 200 and reopened.json()["completed_at"] is None
+    other = left.post(
+        url, json={"title": "Second"}, headers={**left_auth, "Idempotency-Key": str(uuid4())}
+    )
+    assert other.status_code == 201
+    page = left.get(url, params={"limit": 1}).json()
+    assert page["items"] == [other.json()]
+    assert left.get(url, params={"after": page["next_cursor"]}).json()["items"] == [reopened.json()]

@@ -12,6 +12,7 @@ from synapsex.modules.crm.orders import OrderService
 from synapsex.modules.planning.inbox import IdempotencyConflict
 
 from .access import ProjectNotFound, project_access
+from .milestones import MilestoneService
 from .schema import projects
 
 TextWithoutNull = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
@@ -48,6 +49,7 @@ class ProjectService:
     def __init__(self, engine: Engine, orders: OrderService) -> None:
         self.engine = engine
         self.orders = orders
+        self.milestones = MilestoneService(engine)
 
     def create(self, scope: UUID, actor: UUID, key: UUID, payload: ProjectInput) -> Project:
         digest = sha256(payload.model_dump_json().encode()).hexdigest()

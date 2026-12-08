@@ -7,14 +7,34 @@ from synapsex.api_contract import ApiProblem, problem_responses
 from synapsex.identity.router import CsrfHeader, OriginHeader, SessionCookie
 from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderNotFound
-from synapsex.modules.planning.inbox import IdempotencyConflict
-from synapsex.modules.planning.router import IdempotencyKey, PageLimit, authorize_workspace
+from synapsex.modules.planning.inbox import IdempotencyConflict, VersionConflict
+from synapsex.modules.planning.router import (
+    VERSION_HEADERS,
+    IdempotencyKey,
+    IfMatch,
+    PageLimit,
+    authorize_workspace,
+    read_version_tag,
+)
 from synapsex.modules.planning.tasks import ProjectUpcomingTask, TaskService
 
 from .access import ProjectNotFound
+from .milestones import (
+    InvalidMilestoneCursor,
+    Milestone,
+    MilestoneChange,
+    MilestoneInput,
+    MilestoneNotFound,
+    MilestonePage,
+)
 from .service import Project, ProjectInput, ProjectPage, ProjectService
 
 OVERVIEW_TASK_LIMIT = 5
+
+
+def versioned_milestone(response: Response, item: Milestone) -> Milestone:
+    response.headers["ETag"] = f'"{item.version}"'
+    return item
 
 
 def project_router(
@@ -81,6 +101,86 @@ def project_router(
         if tasks is None:
             raise ApiProblem(503, "planning_unavailable", "Задачи недоступны")
         return tasks.project_upcoming(workspace_id, actor, project_id, day, OVERVIEW_TASK_LIMIT)
+
+    @router.get(
+        "/{project_id}/milestones",
+        operation_id="list_project_milestones",
+        responses=problem_responses(400),
+    )
+    def list_milestones(
+        workspace_id: UUID,
+        project_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> MilestonePage:
+        service, actor = authorize(workspace_id, cookie, response)
+        try:
+            return service.milestones.list(workspace_id, actor, project_id, after, limit)
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        except InvalidMilestoneCursor as error:
+            raise ApiProblem(400, "milestone_cursor_expired", "Обновите список этапов") from error
+
+    @router.post(
+        "/{project_id}/milestones",
+        operation_id="create_project_milestone",
+        status_code=201,
+        responses={**problem_responses(409), 201: {"headers": VERSION_HEADERS}},
+    )
+    def create_milestone(
+        workspace_id: UUID,
+        project_id: UUID,
+        payload: MilestoneInput,
+        key: IdempotencyKey,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Milestone:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            item = service.milestones.create(workspace_id, actor, project_id, key, payload)
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        except IdempotencyConflict as error:
+            raise ApiProblem(
+                409, "idempotency_conflict", "Этот запрос уже создал другой этап"
+            ) from error
+        return versioned_milestone(response, item)
+
+    @router.patch(
+        "/{project_id}/milestones/{milestone_id}",
+        operation_id="update_project_milestone",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def update_milestone(
+        workspace_id: UUID,
+        project_id: UUID,
+        milestone_id: UUID,
+        payload: MilestoneChange,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Milestone:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            item = service.milestones.change(
+                workspace_id,
+                actor,
+                project_id,
+                milestone_id,
+                read_version_tag(if_match),
+                payload.completed,
+            )
+        except (ProjectNotFound, MilestoneNotFound) as error:
+            raise ApiProblem(404, "milestone_not_found", "Этап не найден") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Этап уже изменился") from error
+        return versioned_milestone(response, item)
 
     @router.post(
         "", operation_id="create_project", status_code=201, responses=problem_responses(409)

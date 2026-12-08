@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from synapsex.modules.planning.tasks import TaskDetails
+from synapsex.modules.projects.milestones import MilestoneChange, MilestoneInput
 from synapsex.modules.projects.service import ProjectInput
 
 
@@ -19,3 +20,12 @@ def test_task_details_preserve_omitted_project_and_explicit_detach() -> None:
     assert "project_id" not in TaskDetails.model_validate(payload).model_dump(exclude_unset=True)
     detached = TaskDetails.model_validate({**payload, "project_id": None})
     assert "project_id" in detached.model_fields_set and detached.project_id is None
+
+
+def test_milestones_require_a_title_and_explicit_boolean_completion() -> None:
+    assert MilestoneInput(title="  Публикация  ").title == "Публикация"
+    for fields in ({"title": "  "}, {"title": "\x00"}, {"title": "Plan", "due_date": "2092-02-31"}):
+        with pytest.raises(ValidationError):
+            MilestoneInput.model_validate(fields)
+    with pytest.raises(ValidationError):
+        MilestoneChange.model_validate({"completed": "false"})

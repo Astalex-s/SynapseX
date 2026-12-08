@@ -1,6 +1,8 @@
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -36,4 +38,26 @@ projects = Table(
         name="project_creation_source",
     ),
     Index("ix_projects_creator_recent", "workspace_id", "creator_id", "created_at", "id"),
+)
+
+project_milestones = Table(
+    "project_milestones",
+    metadata,
+    Column("workspace_id", Uuid, primary_key=True),
+    Column("project_id", Uuid, primary_key=True),
+    Column("id", Uuid, primary_key=True),
+    Column("title", Text, nullable=False),
+    Column("due_date", Date),
+    Column("completed_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("version", BigInteger, nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "project_id"],
+        ["projects.workspace_id", "projects.id"],
+        name="fk_milestone_project",
+    ),
+    CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="milestone_title"),
+    CheckConstraint("version > 0 AND updated_at >= created_at", name="milestone_version"),
+    Index("ix_milestones_project_recent", "workspace_id", "project_id", "created_at", "id"),
 )

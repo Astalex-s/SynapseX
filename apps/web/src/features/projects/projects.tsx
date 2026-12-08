@@ -6,6 +6,7 @@ import { IconAction } from "../../shared/icon-action";
 import { localDay } from "../../shared/local-day";
 import common from "../../shared/record-list.module.css";
 import { json, workspaceErrorMessage, write } from "../../shared/workspace-api";
+import { ProjectMilestones } from "./project-milestones";
 import styles from "./projects.module.css";
 
 type Project = components["schemas"]["Project"];
@@ -18,11 +19,11 @@ export function Projects({ workspaceId, projectId, canEdit }: {
   workspaceId: string; projectId?: string; canEdit: boolean;
 }) {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`;
-  return projectId ? <ProjectOverview key={projectId} url={`${url}/${projectId}`} />
+  return projectId ? <ProjectOverview key={projectId} url={`${url}/${projectId}`} canEdit={canEdit} />
     : <ProjectList url={url} canEdit={canEdit} />;
 }
 
-function ProjectOverview({ url }: { url: string }) {
+function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
   const [project, setProject] = useState<Project>();
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -49,6 +50,7 @@ function ProjectOverview({ url }: { url: string }) {
       {project.order_id && <a href={`#clients/${project.order_id}`}>Открыть исходный заказ</a>}
       {project.description && <p>{project.description}</p>}
       <ProjectUpcoming url={url} />
+      <ProjectMilestones url={`${url}/milestones`} canEdit={canEdit} />
     </>}
   </section>;
 }
