@@ -15,6 +15,9 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.knowledge.article_router import article_router
+from synapsex.modules.knowledge.articles import Articles, versions
+from synapsex.modules.knowledge.articles import items as knowledge_items
 from synapsex.modules.knowledge.notes import Notes, notes
 from synapsex.modules.knowledge.router import note_router
 from synapsex.modules.planning.router import task_router
@@ -82,6 +85,7 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
     project_service = ProjectService(runtime, OrderService(runtime))
     api.include_router(identity_router(identity, ORIGIN))
     api.include_router(note_router(identity, Notes(runtime), ORIGIN))
+    api.include_router(article_router(identity, Articles(runtime), ORIGIN))
     api.include_router(task_router(identity, planning, ORIGIN))
     api.include_router(project_router(identity, project_service, ORIGIN, planning))
     root = f"/api/v1/workspaces/{scope}"
@@ -93,6 +97,13 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             left_auth, right_auth = [
                 sign_in(client, actor) for client, actor in zip((left, right), actors, strict=True)
             ]
+            assert_articles(
+                left,
+                right,
+                f"{root}/knowledge",
+                f"/api/v1/workspaces/{other_scope}/knowledge",
+                left_auth,
+            )
             assert_notes(
                 left, right, f"{root}/notes", f"/api/v1/workspaces/{other_scope}/notes", left_auth
             )
@@ -237,6 +248,8 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             ]
     finally:
         with owner.begin() as conn:
+            conn.execute(delete(versions).where(versions.c.workspace_id.in_(scopes)))
+            conn.execute(delete(knowledge_items).where(knowledge_items.c.workspace_id.in_(scopes)))
             conn.execute(delete(notes).where(notes.c.workspace_id.in_(scopes)))
             conn.execute(delete(tasks).where(tasks.c.workspace_id.in_(scopes)))
             conn.execute(
@@ -249,6 +262,38 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             conn.execute(delete(users).where(users.c.id.in_(actors)))
         runtime.dispose()
         owner.dispose()
+
+
+def assert_articles(
+    left: TestClient, right: TestClient, url: str, other: str, auth: dict[str, str]
+) -> None:
+    headers = {**auth, "Idempotency-Key": str(uuid4())}
+    payload = {
+        "title": "Первый черновик",
+        "body": "Этап согласования",
+        "category": "custom",
+        "tags": [" План ", "план"],
+    }
+    created = left.post(url, json=payload, headers=headers)
+    assert created.status_code == 201
+    article = created.json()
+    assert article["tags"] == ["план"]
+    assert left.post(url, json=payload, headers=headers).json() == article
+    path = f"{url}/{article['id']}"
+    assert left.get(path).json() == article
+    assert (
+        left.get(url, params={"query": "согласования план"}).json()["items"][0]["id"]
+        == article["id"]
+    )
+    assert right.get(other, params={"query": "согласования"}).json()["items"] == []
+    assert right.get(f"{other}/{article['id']}/versions").status_code == 404
+    changed = left.patch(
+        path, json={**payload, "title": "Итог"}, headers={**auth, "If-Match": '"1"'}
+    )
+    assert changed.status_code == 200 and changed.headers["ETag"] == '"2"'
+    assert left.patch(path, json=payload, headers={**auth, "If-Match": '"1"'}).status_code == 409
+    assert left.get(url, params={"query": "черновик"}).json()["items"] == []
+    assert left.get(f"{path}/versions", params={"after": 2}).json()["items"] == [article]
 
 
 def assert_notes(

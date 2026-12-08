@@ -6,6 +6,7 @@ import { IconAction } from "../../shared/icon-action";
 import common from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import styles from "./notes.module.css";
+import { Articles } from "./articles";
 
 type Note = components["schemas"]["Note"];
 type NotePage = components["schemas"]["NotePage"];
@@ -27,12 +28,19 @@ function NoteBody({ body }: { body: string }) {
 export function WorkspaceNotes({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/notes`;
   const [status, setStatus] = useState<keyof typeof statuses>("active");
+  const [articles, setArticles] = useState(false);
   return <>
+    <div className={common.actions} role="group" aria-label="Материалы">
+      <button type="button" aria-pressed={!articles} onClick={() => setArticles(false)}>Заметки</button>
+      <button type="button" aria-pressed={articles} onClick={() => setArticles(true)}>Карточки</button>
+    </div>
+    {articles ? <Articles workspaceId={workspaceId} canEdit={canEdit} /> : <>
     <div className={common.actions} role="group" aria-label="Статус заметок">
       {Object.entries(statuses).map(([key, label]) => <button key={key} type="button"
         aria-pressed={status === key} onClick={() => setStatus(key as keyof typeof statuses)}>{label}</button>)}
     </div>
     <NotesList key={status} url={url} status={status} canEdit={canEdit} />
+    </>}
   </>;
 }
 
