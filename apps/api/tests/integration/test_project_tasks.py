@@ -15,6 +15,8 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.knowledge.notes import Notes, notes
+from synapsex.modules.knowledge.router import note_router
 from synapsex.modules.planning.router import task_router
 from synapsex.modules.planning.schema import tasks
 from synapsex.modules.planning.tasks import TaskService
@@ -79,6 +81,7 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
     planning = TaskService(runtime)
     project_service = ProjectService(runtime, OrderService(runtime))
     api.include_router(identity_router(identity, ORIGIN))
+    api.include_router(note_router(identity, Notes(runtime), ORIGIN))
     api.include_router(task_router(identity, planning, ORIGIN))
     api.include_router(project_router(identity, project_service, ORIGIN, planning))
     root = f"/api/v1/workspaces/{scope}"
@@ -90,6 +93,9 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             left_auth, right_auth = [
                 sign_in(client, actor) for client, actor in zip((left, right), actors, strict=True)
             ]
+            assert_notes(
+                left, right, f"{root}/notes", f"/api/v1/workspaces/{other_scope}/notes", left_auth
+            )
             project = new_project(left, f"{root}/projects", left_auth)
             peer_project = new_project(right, f"{root}/projects", right_auth)
             outside = new_project(right, f"/api/v1/workspaces/{other_scope}/projects", right_auth)
@@ -231,6 +237,7 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             ]
     finally:
         with owner.begin() as conn:
+            conn.execute(delete(notes).where(notes.c.workspace_id.in_(scopes)))
             conn.execute(delete(tasks).where(tasks.c.workspace_id.in_(scopes)))
             conn.execute(
                 delete(project_milestones).where(project_milestones.c.workspace_id.in_(scopes))
@@ -242,6 +249,39 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             conn.execute(delete(users).where(users.c.id.in_(actors)))
         runtime.dispose()
         owner.dispose()
+
+
+def assert_notes(
+    left: TestClient, right: TestClient, url: str, other_url: str, auth: dict[str, str]
+) -> None:
+    headers = {**auth, "Idempotency-Key": str(uuid4())}
+    payload = {"title": "Synthetic", "body": "**Draft** <script>literal</script>", "pinned": True}
+    created = left.post(url, json=payload, headers=headers)
+    assert created.status_code == 201 and created.headers["ETag"] == '"1"'
+    saved = created.json()
+    assert saved["body"] == payload["body"]
+    assert left.post(url, json=payload, headers=headers).json() == saved
+    unpinned = left.post(
+        url,
+        json={**payload, "title": "Other", "pinned": False},
+        headers={**auth, "Idempotency-Key": str(uuid4())},
+    ).json()
+    page = left.get(url, params={"limit": 1}).json()
+    assert page["items"][0]["id"] == saved["id"]
+    assert (
+        left.get(url, params={"after": page["next_cursor"]}).json()["items"][0]["id"]
+        == unpinned["id"]
+    )
+    endpoint = f"{url}/{saved['id']}"
+    assert right.get(f"{other_url}/{saved['id']}").status_code == 404
+    changed = left.patch(
+        endpoint, json={**payload, "status": "archived"}, headers={**auth, "If-Match": '"1"'}
+    )
+    assert changed.status_code == 200 and changed.headers["ETag"] == '"2"'
+    assert (
+        left.patch(endpoint, json=payload, headers={**auth, "If-Match": '"1"'}).status_code == 409
+    )
+    assert left.get(url, params={"status": "archived"}).json()["items"][0]["id"] == saved["id"]
 
 
 def sign_in(client: TestClient, actor: UUID) -> dict[str, str]:

@@ -1,0 +1,8 @@
+.header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.noteTitle { text-align: start; overflow-wrap: anywhere; max-inline-size: 100%; }
+.metadata { display: block; color: var(--muted); font-size: .82rem; margin-block-start: 4px; }
+.preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.editor textarea { box-sizing: border-box; inline-size: 100%; padding: 8px; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); resize: vertical; }
+.editor .pin { display: flex; align-items: center; min-block-size: 44px; }
+.editor .pin input { inline-size: auto; min-block-size: 0; }
+@media (pointer: coarse) { .noteTitle { min-block-size: 44px; } }
