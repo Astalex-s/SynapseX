@@ -1,0 +1,174 @@
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import Engine, literal, select, tuple_
+from sqlalchemy.dialects.postgresql import insert
+
+from synapsex.api_contract import UtcDateTime
+from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.planning.inbox import IdempotencyConflict
+
+from .schema import projects
+
+TextWithoutNull = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
+
+
+class ProjectInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[
+        TextWithoutNull, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    description: TextWithoutNull = Field(default="", max_length=50_000)
+
+
+class ProjectSummary(BaseModel):
+    id: UUID
+    order_id: UUID | None
+    name: str
+    created_at: UtcDateTime
+
+
+class Project(ProjectSummary):
+    description: str
+
+
+class ProjectPage(BaseModel):
+    items: list[ProjectSummary]
+    next_cursor: UUID | None
+
+
+class ProjectNotFound(Exception):
+    pass
+
+
+project = projects.c
+
+
+class ProjectService:
+    def __init__(self, engine: Engine, orders: OrderService) -> None:
+        self.engine = engine
+        self.orders = orders
+
+    def create(self, scope: UUID, actor: UUID, key: UUID, payload: ProjectInput) -> Project:
+        digest = sha256(payload.model_dump_json().encode()).hexdigest()
+        with self.engine.begin() as connection:
+            row = (
+                connection.execute(
+                    insert(projects)
+                    .values(
+                        workspace_id=scope,
+                        id=uuid4(),
+                        creator_id=actor,
+                        creation_key=key,
+                        creation_digest=digest,
+                        **payload.model_dump(),
+                        created_at=datetime.now(UTC),
+                    )
+                    .on_conflict_do_nothing(constraint="uq_project_creation")
+                    .returning(projects)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                # The key belongs to the creator, so different users can retry independently.
+                row = (
+                    connection.execute(
+                        select(projects).where(
+                            project.workspace_id == scope,
+                            project.creator_id == actor,
+                            project.creation_key == key,
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                if row.creation_digest != digest:
+                    raise IdempotencyConflict
+        return Project.model_validate(row)
+
+    def from_order(self, scope: UUID, actor: UUID, order_id: UUID) -> Project:
+        source = self.orders.get(scope, order_id)
+        with self.engine.begin() as connection:
+            # The unique constraint serializes competing conversions. A fresh SELECT
+            # after DO NOTHING observes the winner without updating its project.
+            row = (
+                connection.execute(
+                    insert(projects)
+                    .values(
+                        workspace_id=scope,
+                        id=uuid4(),
+                        creator_id=actor,
+                        order_id=source.id,
+                        name=source.title,
+                        description=source.description,
+                        created_at=datetime.now(UTC),
+                    )
+                    .on_conflict_do_nothing(constraint="uq_project_order")
+                    .returning(projects)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                row = (
+                    connection.execute(
+                        select(projects).where(
+                            project.workspace_id == scope,
+                            project.creator_id == actor,
+                            project.order_id == order_id,
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if row is None:
+                    raise ProjectNotFound
+        return Project.model_validate(row)
+
+    def get(self, scope: UUID, actor: UUID, project_id: UUID) -> Project:
+        with self.engine.connect() as connection:
+            row = (
+                connection.execute(
+                    select(projects).where(
+                        project.workspace_id == scope,
+                        project.creator_id == actor,
+                        project.id == project_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            raise ProjectNotFound
+        return Project.model_validate(row)
+
+    def list(self, scope: UUID, actor: UUID, after: UUID | None, limit: int) -> ProjectPage:
+        access = (project.workspace_id == scope, project.creator_id == actor)
+        query = select(project.id, project.order_id, project.name, project.created_at).where(
+            *access
+        )
+        with self.engine.connect() as connection:
+            if after is not None:
+                cursor = connection.execute(
+                    select(project.created_at).where(*access, project.id == after)
+                ).scalar_one_or_none()
+                if cursor is None:
+                    raise ProjectNotFound
+                query = query.where(
+                    tuple_(project.created_at, project.id) < tuple_(literal(cursor), literal(after))
+                )
+            rows = (
+                connection.execute(
+                    query.order_by(project.created_at.desc(), project.id.desc()).limit(limit + 1)
+                )
+                .mappings()
+                .all()
+            )
+        return ProjectPage(
+            items=[ProjectSummary.model_validate(row) for row in rows[:limit]],
+            next_cursor=rows[limit - 1].id if len(rows) > limit else None,
+        )

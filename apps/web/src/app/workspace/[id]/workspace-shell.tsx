@@ -10,6 +10,7 @@ import { Calendar } from "../../../features/planning/calendar";
 import { FocusTimer } from "../../../features/planning/focus-timer";
 import { Notifications } from "../../../features/planning/notifications";
 import { Crm } from "../../../features/crm/orders";
+import { Projects } from "../../../features/projects/projects";
 import { workspaceErrorMessage } from "../../../shared/workspace-api";
 import { PaneDivider } from "../../../shared/pane-divider";
 import styles from "./workspace.module.css";
@@ -112,7 +113,9 @@ export function WorkspaceShell({ id }: { id: string }) {
   const sidebarWidth = panePreview.sidebarWidth ?? preferences.sidebarWidth;
   const detailsWidth = panePreview.detailsWidth ?? preferences.detailsWidth;
   const hash = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
-  const current = isSection(hash) ? hash : "today";
+  const record = /^(projects|clients)\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(hash);
+  const section = record?.[1] ?? hash;
+  const current = isSection(section) ? section : "today";
 
   useEffect(() => {
     const request = new AbortController();
@@ -305,7 +308,9 @@ export function WorkspaceShell({ id }: { id: string }) {
           ) : current === "inbox" ? (
             <InboxList key={inboxRevision} workspaceId={id} canEdit={workspace.canEdit} />
           ) : current === "clients" ? (
-            <Crm key={id} workspaceId={id} canEdit={workspace.canEdit} />
+            <Crm key={record?.[2] ?? id} workspaceId={id} canEdit={workspace.canEdit} orderId={record?.[2]} />
+          ) : current === "projects" ? (
+            <Projects workspaceId={id} projectId={record?.[2]} canEdit={workspace.canEdit} />
           ) : (
             <p className={styles.muted}>Раздел пока недоступен.</p>
           )}

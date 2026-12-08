@@ -1,6 +1,7 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from argon2 import PasswordHasher
@@ -17,6 +18,9 @@ from synapsex.modules.crm.order_workbooks import XLSX_MIME, export_workbook, par
 from synapsex.modules.crm.orders import OrderInput, OrderService
 from synapsex.modules.crm.router import client_router, order_router
 from synapsex.modules.crm.schema import client_notes, clients, order_status_history, orders
+from synapsex.modules.projects.router import project_router
+from synapsex.modules.projects.schema import projects
+from synapsex.modules.projects.service import ProjectService
 
 ORIGIN = "https://synapsex.test"
 PASSWORD = "synthetic-only-order-test-password"
@@ -57,6 +61,8 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
     api.include_router(identity_router(identity, ORIGIN))
     api.include_router(order_router(identity, OrderService(runtime), ORIGIN))
     api.include_router(client_router(identity, ClientService(runtime), ORIGIN))
+    project_service = ProjectService(runtime, OrderService(runtime))
+    api.include_router(project_router(identity, project_service, ORIGIN))
     url = f"/api/v1/workspaces/{left_space}/orders"
     other_url = f"/api/v1/workspaces/{right_space}/orders"
     order_id = uuid4()
@@ -97,6 +103,18 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
             assert right.get(url).status_code == 404
             assert right.get(f"{other_url}/{order_id}").status_code == 404
             assert right.get(other_url).json()["items"] == []
+            assert_project_creation(
+                left,
+                right,
+                project_service,
+                left_space,
+                right_space,
+                left_id,
+                right_id,
+                order_id,
+                auth,
+                payload["title"],
+            )
             order_url = f"{url}/{order_id}"
             change = {**payload, "status": "in_progress"}
             assert left.patch(order_url, json=change, headers=auth).status_code == 428
@@ -269,8 +287,22 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
                 == client_key
             )
             assert left.get(notes_url).json()["items"] == [recorded.json()]
+            conversion_url = f"/api/v1/workspaces/{left_space}/projects/from-order/{order_id}"
+            before_archive = left.post(conversion_url, headers=auth).json()
+            archived = left.patch(
+                order_url,
+                json={**payload, "title": "Archived source", "status": "archived"},
+                headers={**auth, "If-Match": '"2"'},
+            )
+            assert archived.status_code == 200
+            assert left.post(conversion_url, headers=auth).json() == before_archive
+            assert {
+                transition["status"]
+                for transition in left.get(f"{order_url}/history").json()["items"]
+            } == {"new", "in_progress", "archived"}
     finally:
         with owner.begin() as connection:
+            connection.execute(delete(projects).where(projects.c.workspace_id.in_(spaces)))
             connection.execute(delete(client_notes).where(client_notes.c.workspace_id.in_(spaces)))
             connection.execute(delete(clients).where(clients.c.workspace_id.in_(spaces)))
             connection.execute(
@@ -283,3 +315,52 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
             connection.execute(delete(users).where(users.c.id.in_(actors)))
         runtime.dispose()
         owner.dispose()
+
+
+def assert_project_creation(
+    left: TestClient,
+    right: TestClient,
+    service: ProjectService,
+    left_space: UUID,
+    right_space: UUID,
+    left_id: UUID,
+    right_id: UUID,
+    order_id: UUID,
+    auth: dict[str, str],
+    order_title: str,
+) -> None:
+    url = f"/api/v1/workspaces/{left_space}/projects"
+    other_url = f"/api/v1/workspaces/{right_space}/projects"
+    key = {**auth, "Idempotency-Key": str(uuid4())}
+    payload = {"name": "  Personal project  ", "description": "First draft"}
+    assert (
+        left.post(url, json=payload, headers={"Idempotency-Key": str(uuid4())}).status_code == 403
+    )
+    response = left.post(url, json=payload, headers=key)
+    assert response.status_code == 201
+    personal = response.json()
+    assert personal["order_id"] is None and personal["name"] == "Personal project"
+    assert left.post(url, json=payload, headers=key).json() == personal
+    assert left.post(url, json={**payload, "name": "Different"}, headers=key).status_code == 409
+    assert left.post(url, json={**payload, "name": "bad\x00"}, headers=key).status_code == 422
+
+    endpoint = f"{url}/from-order/{order_id}"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(service.from_order, left_space, left_id, order_id) for _ in range(2)]
+        first, second = [job.result(timeout=10) for job in jobs]
+    assert first == second and first.name == order_title and first.order_id == order_id
+    assert left.post(endpoint, headers=auth).json() == first.model_dump(mode="json")
+    assert left.post(f"{url}/from-order/{uuid4()}", headers=auth).status_code == 404
+    assert right.get(f"{other_url}/{first.id}").status_code == 404
+    assert right.get(f"{url}/{first.id}").status_code == 404
+    assert service.list(left_space, right_id, None, 25).items == []
+    auth_right = {
+        "Origin": ORIGIN,
+        "X-CSRF-Token": right.get("/api/v1/session").json()["csrf_token"],
+    }
+    assert right.post(f"{other_url}/from-order/{order_id}", headers=auth_right).status_code == 404
+    assert left.get(f"{url}/{first.id}").json() == first.model_dump(mode="json")
+    page = left.get(url, params={"limit": 1}).json()
+    assert [item["id"] for item in page["items"]] == [str(first.id)]
+    page = left.get(url, params={"after": page["next_cursor"]}).json()
+    assert [item["id"] for item in page["items"]] == [personal["id"]]

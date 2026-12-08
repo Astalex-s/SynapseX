@@ -5,11 +5,18 @@ from synapsex.identity.database import database_url
 from synapsex.modules.crm.schema import orders
 from synapsex.modules.notifications.schema import task_reminders
 from synapsex.modules.planning.schema import inbox_items
+from synapsex.modules.projects.schema import projects
 from synapsex.modules.security.schema import audit_events
 
 metadata = list(
     dict.fromkeys(
-        (orders.metadata, inbox_items.metadata, audit_events.metadata, task_reminders.metadata)
+        (
+            orders.metadata,
+            inbox_items.metadata,
+            audit_events.metadata,
+            task_reminders.metadata,
+            projects.metadata,
+        )
     )
 )
 

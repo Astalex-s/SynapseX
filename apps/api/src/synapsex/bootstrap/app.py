@@ -25,6 +25,8 @@ from synapsex.modules.planning.router import (
     task_router,
 )
 from synapsex.modules.planning.tasks import TaskService
+from synapsex.modules.projects.router import project_router
+from synapsex.modules.projects.service import ProjectService
 from synapsex.modules.security.encryption import Keyring
 from synapsex.modules.security.router import vault_router
 from synapsex.modules.security.vault import Vault
@@ -53,6 +55,7 @@ reminders = ReminderService(engine) if engine is not None else None
 focus = FocusService(engine) if engine is not None else None
 orders = OrderService(engine) if engine is not None else None
 clients = ClientService(engine) if engine is not None else None
+projects = ProjectService(engine, orders) if engine is not None and orders is not None else None
 key_file = environ.get("SYNAPSEX_VAULT_KEY_FILE")
 vault = Vault(engine, Keyring.from_file(key_file)) if engine is not None and key_file else None
 register_problem_handlers(app)
@@ -64,6 +67,7 @@ app.include_router(reminder_router(identity, reminders, public_origin))
 app.include_router(focus_router(identity, focus, public_origin))
 app.include_router(order_router(identity, orders, public_origin))
 app.include_router(client_router(identity, clients, public_origin))
+app.include_router(project_router(identity, projects, public_origin))
 app.include_router(vault_router(identity, vault, public_origin))
 
 

@@ -45,7 +45,7 @@ function OrderDate({ item }: { item: Summary }) {
   return <time dateTime={date}>{formatDate.format(new Date(date))}</time>;
 }
 
-export function Crm({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+export function Crm({ workspaceId, canEdit, orderId }: { workspaceId: string; canEdit: boolean; orderId?: string }) {
   const sections = { orders: "Заказы", client: "Клиенты", lead: "Лиды" } as const;
   const [section, setSection] = useState<keyof typeof sections>("orders");
   return <div className={styles.registry}>
@@ -53,12 +53,12 @@ export function Crm({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
       {(["orders", "client", "lead"] as const).map((value) => <button key={value} type="button"
         aria-pressed={section === value} onClick={() => setSection(value)}>{sections[value]}</button>)}
     </div>
-    {section === "orders" ? <Orders workspaceId={workspaceId} canEdit={canEdit} /> :
+    {section === "orders" ? <Orders workspaceId={workspaceId} canEdit={canEdit} orderId={orderId} /> :
       <Clients key={section} workspaceId={workspaceId} kind={section} canEdit={canEdit} />}
   </div>;
 }
 
-function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+function Orders({ workspaceId, canEdit, orderId }: { workspaceId: string; canEdit: boolean; orderId?: string }) {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/orders`;
   const [query, setQuery] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -66,7 +66,7 @@ function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolea
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [compact, setCompact] = useState(false);
-  const [selected, setSelected] = useState<string | null>();
+  const [selected, setSelected] = useState<string | null | undefined>(orderId);
   const requester = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const region = useRef<HTMLDivElement>(null);
@@ -108,6 +108,7 @@ function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolea
   }
 
   function close() {
+    if (selected === orderId && orderId) window.location.hash = "clients";
     setSelected(undefined);
     requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : region.current)?.focus());
   }
@@ -169,13 +170,13 @@ function Orders({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolea
       {page?.next_cursor && <button type="button" disabled={loading}
         onClick={() => { if (page.next_cursor) void more(page.next_cursor); }}>Ещё заказы</button>}
     </div>
-    {selected !== undefined && <OrderDialog url={url} id={selected} canEdit={canEdit}
+    {selected !== undefined && <OrderDialog url={url} workspaceId={workspaceId} id={selected} canEdit={canEdit}
       onClose={close} onSaved={() => { close(); reload(); }} />}
   </div>;
 }
 
-function OrderDialog({ url, id, canEdit, onClose, onSaved }: {
-  url: string; id: string | null; canEdit: boolean; onClose: () => void; onSaved: () => void;
+function OrderDialog({ url, workspaceId, id, canEdit, onClose, onSaved }: {
+  url: string; workspaceId: string; id: string | null; canEdit: boolean; onClose: () => void; onSaved: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const creation = useRef<{ payload: string; key: string } | null>(null);
@@ -189,6 +190,7 @@ function OrderDialog({ url, id, canEdit, onClose, onSaved }: {
   const [history, setHistory] = useState<History>();
   const [historyError, setHistoryError] = useState("");
   const [historyBusy, setHistoryBusy] = useState(false);
+  const [projectId, setProjectId] = useState("");
   const endpoint = id ? `${url}/${encodeURIComponent(id)}` : url;
 
   useEffect(() => {
@@ -210,6 +212,21 @@ function OrderDialog({ url, id, canEdit, onClose, onSaved }: {
     }).finally(() => { if (!request.signal.aborted) setLoading(false); });
     return () => request.abort();
   }, [endpoint, id]);
+
+  async function convert() {
+    if (!base || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const projectUrl = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects/from-order/${base.id}`;
+      const project = await write<components["schemas"]["Project"]>(projectUrl, undefined, "POST");
+      setProjectId(project.id);
+    } catch (failure) {
+      setError(workspaceErrorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function loadHistory(after?: number) {
     setHistoryBusy(true);
@@ -273,6 +290,11 @@ function OrderDialog({ url, id, canEdit, onClose, onSaved }: {
     </div>
     {loading && <p role="status">Загружаем заказ…</p>}
     {error && <p role="alert">{error}</p>}
+    {canEdit && base && <div className={common.actions}>
+      {projectId ? <a href={`#projects/${projectId}`}>Открыть связанный проект</a>
+        : <IconAction icon="child" label="Создать проект из сохранённого заказа"
+          disabled={busy || conflict} onClick={() => void convert()} />}
+    </div>}
     {(conflict || (id && !loading && !base)) &&
       <button type="button" disabled={busy} onClick={() => void reload()}>Загрузить текущую версию</button>}
     {(!id || base) && <form className={common.editor} onSubmit={submit}>
