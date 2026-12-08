@@ -11,6 +11,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 
 from synapsex.identity.schema import metadata
@@ -27,6 +28,8 @@ projects = Table(
     Column("name", Text, nullable=False),
     Column("description", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("archived_at", DateTime(timezone=True)),
+    Column("version", BigInteger, nullable=False, server_default=text("1")),
     ForeignKeyConstraint(
         ["workspace_id", "order_id"], ["orders.workspace_id", "orders.id"], name="fk_project_order"
     ),

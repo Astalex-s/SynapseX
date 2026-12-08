@@ -5,7 +5,7 @@ import type { components } from "@synapsex/api-client";
 import { IconAction } from "../../shared/icon-action";
 import { localDay } from "../../shared/local-day";
 import common from "../../shared/record-list.module.css";
-import { json, workspaceErrorMessage, write } from "../../shared/workspace-api";
+import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import { ProjectMilestones } from "./project-milestones";
 import styles from "./projects.module.css";
 
@@ -19,14 +19,33 @@ export function Projects({ workspaceId, projectId, canEdit }: {
   workspaceId: string; projectId?: string; canEdit: boolean;
 }) {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`;
+  const [archived, setArchived] = useState(false);
   return projectId ? <ProjectOverview key={projectId} url={`${url}/${projectId}`} canEdit={canEdit} />
-    : <ProjectList url={url} canEdit={canEdit} />;
+    : <ProjectList key={String(archived)} url={url} canEdit={canEdit} archived={archived}
+      onToggle={() => setArchived((value) => !value)} />;
 }
 
 function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
   const [project, setProject] = useState<Project>();
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
+  const [conflict, setConflict] = useState(false);
+
+  async function toggleArchive(current: Project) {
+    setArchiveBusy(true);
+    setArchiveError("");
+    try {
+      setProject(await write<Project>(`${url}/archive`, { archived: !current.archived_at },
+        "PATCH", { "If-Match": `"${current.version}"` }));
+    } catch (failure) {
+      setArchiveError(workspaceErrorMessage(failure));
+      setConflict(failure instanceof WorkspaceApiError && failure.status === 409);
+    } finally {
+      setArchiveBusy(false);
+    }
+  }
 
   useEffect(() => {
     const request = new AbortController();
@@ -46,7 +65,20 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
       setRevision((value) => value + 1);
     }}>Повторить</button></>}
     {project && <>
-      <h2>{project.name}</h2>
+      <div className={styles.toolbar}>
+        <h2>{project.name}</h2>
+        {canEdit && <IconAction icon={project.archived_at ? "restore" : "archive"}
+          label={project.archived_at ? "Восстановить проект" : "Архивировать проект"}
+          disabled={archiveBusy || conflict} onClick={() => void toggleArchive(project)} />}
+      </div>
+      {project.archived_at && <p role="status">Проект в архиве.</p>}
+      {archiveError && <p role="alert">{archiveError}</p>}
+      {conflict && <button type="button" onClick={() => {
+        setProject(undefined);
+        setArchiveError("");
+        setConflict(false);
+        setRevision((value) => value + 1);
+      }}>Обновить проект</button>}
       {project.order_id && <a href={`#clients/${project.order_id}`}>Открыть исходный заказ</a>}
       {project.description && <p>{project.description}</p>}
       <ProjectUpcoming url={url} />
@@ -88,7 +120,9 @@ function ProjectUpcoming({ url }: { url: string }) {
   </section>;
 }
 
-function ProjectList({ url, canEdit }: { url: string; canEdit: boolean }) {
+function ProjectList({ url, canEdit, archived, onToggle }: {
+  url: string; canEdit: boolean; archived: boolean; onToggle: () => void;
+}) {
   const [page, setPage] = useState<Page>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
@@ -99,7 +133,7 @@ function ProjectList({ url, canEdit }: { url: string; canEdit: boolean }) {
   useEffect(() => {
     const controller = new AbortController();
     request.current = controller;
-    void json<Page>(url, { signal: controller.signal }).then((result) => {
+    void json<Page>(archived ? `${url}?archived=true` : url, { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) setPage(result);
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) setError(workspaceErrorMessage(failure));
@@ -107,14 +141,15 @@ function ProjectList({ url, canEdit }: { url: string; canEdit: boolean }) {
       if (!controller.signal.aborted) setBusy(false);
     });
     return () => request.current?.abort();
-  }, [url, revision]);
+  }, [url, revision, archived]);
 
   async function more(after: string) {
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
     try {
-      const next = await json<Page>(`${url}?after=${encodeURIComponent(after)}`, { signal: controller.signal });
+      const params = new URLSearchParams({ after, archived: String(archived) });
+      const next = await json<Page>(`${url}?${params}`, { signal: controller.signal });
       if (!controller.signal.aborted) setPage((prior) => ({ ...next, items: [...(prior?.items ?? []), ...next.items] }));
     } catch (failure) {
       if (!controller.signal.aborted) setError(workspaceErrorMessage(failure));
@@ -124,9 +159,10 @@ function ProjectList({ url, canEdit }: { url: string; canEdit: boolean }) {
   }
 
   return <section aria-label="Список проектов">
-    {canEdit && <div className={styles.toolbar}>
-      <IconAction icon="add" label="Новый проект" aria-haspopup="dialog" onClick={() => setCreating(true)} />
-    </div>}
+    <div className={styles.toolbar}>
+      <button type="button" aria-pressed={archived} onClick={onToggle}>Архив проектов</button>
+      {canEdit && !archived && <IconAction icon="add" label="Новый проект" aria-haspopup="dialog" onClick={() => setCreating(true)} />}
+    </div>
     {busy && <p role="status">Загружаем проекты…</p>}
     {error && <div><p role="alert">{error}</p><button type="button" onClick={() => {
       setPage(undefined);
@@ -134,7 +170,7 @@ function ProjectList({ url, canEdit }: { url: string; canEdit: boolean }) {
       setBusy(true);
       setRevision((value) => value + 1);
     }}>Обновить список</button></div>}
-    {!busy && !error && page?.items.length === 0 && <p>Проектов пока нет.</p>}
+    {!busy && !error && page?.items.length === 0 && <p>{archived ? "Архив пуст." : "Проектов пока нет."}</p>}
     {Boolean(page?.items.length) && <ul className={`${common.items} ${styles.rows}`}>
       {page?.items.map((item) => <li key={item.id}>
         <a href={`#projects/${item.id}`}>{item.name}</a>

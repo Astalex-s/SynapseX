@@ -3,7 +3,13 @@ from pydantic import ValidationError
 
 from synapsex.modules.planning.tasks import TaskDetails
 from synapsex.modules.projects.milestones import MilestoneChange, MilestoneInput
-from synapsex.modules.projects.service import ProjectInput
+from synapsex.modules.projects.service import ProjectArchive, ProjectInput
+
+
+def test_project_archive_requires_an_explicit_boolean() -> None:
+    assert ProjectArchive(archived=False).archived is False
+    with pytest.raises(ValidationError):
+        ProjectArchive.model_validate({"archived": "false"})
 
 
 def test_project_input_requires_visible_name_and_postgres_text() -> None:

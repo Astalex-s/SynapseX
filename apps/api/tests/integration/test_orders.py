@@ -297,6 +297,14 @@ def test_order_versions_status_history_and_workspace_scope() -> None:
             )
             assert archived.status_code == 200
             assert left.post(conversion_url, headers=auth).json() == before_archive
+            project_url = f"/api/v1/workspaces/{left_space}/projects/{before_archive['id']}"
+            project_archive = left.patch(
+                f"{project_url}/archive",
+                json={"archived": True},
+                headers={**auth, "If-Match": '"1"'},
+            )
+            assert project_archive.status_code == 200
+            assert left.post(conversion_url, headers=auth).json() == project_archive.json()
             assert {
                 transition["status"]
                 for transition in left.get(f"{order_url}/history").json()["items"]

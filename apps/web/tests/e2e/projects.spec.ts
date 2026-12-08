@@ -2,6 +2,37 @@ import { expect, test } from "@playwright/test";
 
 test.use({ viewport: { width: 320, height: 720 }, hasTouch: true, colorScheme: "dark" });
 
+test("moves a project to the archive and restores it", async ({ page }) => {
+  const root = "**/api/v1/workspaces/example";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const url = `${root}/projects/${id}`;
+  let project = { id, name: "План запуска", version: 1, archived_at: null as string | null };
+  await page.route(root, (route) => route.fulfill({ json: { name: "Пространство", role: "owner" } }));
+  await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route(url, (route) => route.fulfill({ json: project }));
+  await page.route(url + "/upcoming-tasks?*", (route) => route.fulfill({ json: [] }));
+  await page.route(url + "/milestones", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.route(/\/projects(?:\?archived=true)?$/, (route) => {
+    const archived = new URL(route.request().url()).searchParams.has("archived");
+    return route.fulfill({ json: { items: archived === Boolean(project.archived_at) ? [project] : [], next_cursor: null } });
+  });
+  await page.route(url + "/archive", (route) => {
+    expect(route.request().headers()["if-match"]).toBe(`"${project.version}"`);
+    const { archived } = route.request().postDataJSON();
+    project = { ...project, version: project.version + 1, archived_at: archived ? "2026-12-08T05:00:00Z" : null };
+    return route.fulfill({ json: project });
+  });
+  await page.goto(`/workspace/example#projects/${id}`);
+  await page.getByRole("button", { name: "Архивировать проект" }).click();
+  await expect(page.getByText("Проект в архиве.")).toBeVisible();
+  await page.getByRole("link", { name: "Все проекты" }).click();
+  await expect(page.getByText("Проектов пока нет.")).toBeVisible();
+  await page.getByRole("button", { name: "Архив проектов" }).click();
+  await page.getByRole("link", { name: project.name }).click();
+  await page.getByRole("button", { name: "Восстановить проект" }).click();
+  await expect(page.getByRole("button", { name: "Архивировать проект" })).toBeVisible();
+});
+
 test("retries project creation and navigates between a project and its source order", async ({ page }) => {
   const projectId = "00000000-0000-4000-8000-000000000001";
   const orderId = "00000000-0000-4000-8000-000000000002";

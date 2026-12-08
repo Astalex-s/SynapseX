@@ -3,13 +3,13 @@ from hashlib import sha256
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import Engine, literal, select, tuple_
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+from sqlalchemy import Engine, and_, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from synapsex.api_contract import UtcDateTime
 from synapsex.modules.crm.orders import OrderService
-from synapsex.modules.planning.inbox import IdempotencyConflict
+from synapsex.modules.planning.inbox import IdempotencyConflict, VersionConflict
 
 from .access import ProjectNotFound, project_access
 from .milestones import MilestoneService
@@ -35,6 +35,13 @@ class ProjectSummary(BaseModel):
 
 class Project(ProjectSummary):
     description: str
+    archived_at: UtcDateTime | None
+    version: int
+
+
+class ProjectArchive(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    archived: StrictBool
 
 
 class ProjectPage(BaseModel):
@@ -143,8 +150,41 @@ class ProjectService:
             raise ProjectNotFound
         return Project.model_validate(row)
 
-    def list(self, scope: UUID, actor: UUID, after: UUID | None, limit: int) -> ProjectPage:
-        access = project_access(scope, actor)
+    def set_archived(
+        self, scope: UUID, actor: UUID, project_id: UUID, version: int, archived: bool
+    ) -> Project:
+        access = (project_access(scope, actor), project.id == project_id)
+        with self.engine.begin() as connection:
+            row = (
+                connection.execute(select(projects).where(*access).with_for_update())
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise ProjectNotFound
+            if row.version != version:
+                raise VersionConflict
+            if (row.archived_at is not None) != archived:
+                # Change only the project state so links and child records survive restoration.
+                row = (
+                    connection.execute(
+                        update(projects)
+                        .where(*access)
+                        .values(
+                            archived_at=datetime.now(UTC) if archived else None, version=version + 1
+                        )
+                        .returning(projects)
+                    )
+                    .mappings()
+                    .one()
+                )
+        return Project.model_validate(row)
+
+    def list(
+        self, scope: UUID, actor: UUID, after: UUID | None, limit: int, *, archived: bool = False
+    ) -> ProjectPage:
+        group = project.archived_at.is_not(None) if archived else project.archived_at.is_(None)
+        access = and_(project_access(scope, actor), group)
         query = select(project.id, project.order_id, project.name, project.created_at).where(access)
         with self.engine.connect() as connection:
             if after is not None:

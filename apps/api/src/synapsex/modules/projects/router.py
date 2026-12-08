@@ -27,7 +27,7 @@ from .milestones import (
     MilestoneNotFound,
     MilestonePage,
 )
-from .service import Project, ProjectInput, ProjectPage, ProjectService
+from .service import Project, ProjectArchive, ProjectInput, ProjectPage, ProjectService
 
 OVERVIEW_TASK_LIMIT = 5
 
@@ -68,10 +68,11 @@ def project_router(
         cookie: SessionCookie = None,
         after: UUID | None = None,
         limit: PageLimit = 25,
+        archived: bool = False,
     ) -> ProjectPage:
         service, actor = authorize(workspace_id, cookie, response)
         try:
-            return service.list(workspace_id, actor, after, limit)
+            return service.list(workspace_id, actor, after, limit, archived=archived)
         except ProjectNotFound as error:
             raise ApiProblem(400, "project_cursor_expired", "Обновите список проектов") from error
 
@@ -84,6 +85,33 @@ def project_router(
             return service.get(workspace_id, actor, project_id)
         except ProjectNotFound as error:
             raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+
+    @router.patch(
+        "/{project_id}/archive",
+        operation_id="set_project_archive",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def set_archive(
+        workspace_id: UUID,
+        project_id: UUID,
+        payload: ProjectArchive,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Project:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            project = service.set_archived(
+                workspace_id, actor, project_id, read_version_tag(if_match), payload.archived
+            )
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Проект уже изменился") from error
+        response.headers["ETag"] = f'"{project.version}"'
+        return project
 
     @router.get("/{project_id}/upcoming-tasks", operation_id="list_project_upcoming_tasks")
     def upcoming_tasks(

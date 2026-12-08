@@ -160,6 +160,34 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview() -> None
             later = left.get(f"{root}/projects/{project}/upcoming-tasks?day=2092-01-06").json()
             assert [item["id"] for item in later] == [str(task_ids[5])]
             assert right.get(overview).status_code == 404
+            project_url = f"{root}/projects/{project}"
+            archive_url = f"{project_url}/archive"
+            version_one = {"If-Match": '"1"'}
+            before = left.get(f"{project_url}/milestones").json()
+            assert (
+                right.patch(
+                    archive_url, json={"archived": True}, headers={**right_auth, **version_one}
+                ).status_code
+                == 404
+            )
+            archived = left.patch(
+                archive_url, json={"archived": True}, headers={**left_auth, **version_one}
+            )
+            assert archived.status_code == 200 and archived.json()["archived_at"]
+            assert left.get(f"{root}/projects").json()["items"] == []
+            assert left.get(f"{root}/projects?archived=true").json()["items"][0]["id"] == project
+            assert (
+                left.patch(
+                    archive_url, json={"archived": False}, headers={**left_auth, **version_one}
+                ).status_code
+                == 409
+            )
+            restored = left.patch(
+                archive_url, json={"archived": False}, headers={**left_auth, "If-Match": '"2"'}
+            )
+            assert restored.status_code == 200 and restored.json()["archived_at"] is None
+            assert left.get(f"{project_url}/milestones").json() == before
+            assert left.get(overview).json() == items
             assert (
                 left.patch(
                     f"{task}/details",
