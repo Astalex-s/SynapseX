@@ -29,6 +29,7 @@ projects = Table(
     Column("description", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("archived_at", DateTime(timezone=True)),
+    Column("completed_at", DateTime(timezone=True)),
     Column("version", BigInteger, nullable=False, server_default=text("1")),
     ForeignKeyConstraint(
         ["workspace_id", "order_id"], ["orders.workspace_id", "orders.id"], name="fk_project_order"
@@ -41,6 +42,20 @@ projects = Table(
         name="project_creation_source",
     ),
     Index("ix_projects_creator_recent", "workspace_id", "creator_id", "created_at", "id"),
+)
+
+portfolio_drafts = Table(
+    "portfolio_drafts",
+    metadata,
+    Column("workspace_id", Uuid, primary_key=True),
+    Column("project_id", Uuid, primary_key=True),
+    Column("title", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "project_id"],
+        ["projects.workspace_id", "projects.id"],
+        name="fk_portfolio_draft_project",
+    ),
 )
 
 project_milestones = Table(

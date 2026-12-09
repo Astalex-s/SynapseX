@@ -2,6 +2,34 @@ import { expect, test } from "@playwright/test";
 
 test.use({ viewport: { width: 320, height: 720 }, hasTouch: true, colorScheme: "dark" });
 
+test("completes a project and opens its private case draft", async ({ page }) => {
+  const root = "**/api/v1/workspaces/example";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const url = `${root}/projects/${id}`;
+  const project = { id, name: "План запуска", version: 1, description: "Закрытые детали" };
+  await page.route(root, (route) => route.fulfill({ json: { name: "Пространство", role: "owner" } }));
+  await page.route("**/api/v1/session", (route) => route.fulfill({ json: { csrf_token: "synthetic" } }));
+  await page.route(url, (route) => route.fulfill({ json: project }));
+  await page.route(url + "/upcoming-tasks?*", (route) => route.fulfill({ json: [] }));
+  await page.route(url + "/milestones", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.route(url + "/completion", (route) => {
+    expect(route.request().headers()["if-match"]).toBe('"1"');
+    expect(route.request().postDataJSON()).toEqual({ completed: true });
+    return route.fulfill({ json: { ...project, completed_at: "2026-12-09T12:00:00Z", version: 2 } });
+  });
+  await page.route(url + "/portfolio-draft", (route) => {
+    expect(route.request().method()).toBe("POST");
+    return route.fulfill({ json: { title: project.name, body: "" } });
+  });
+  await page.goto(`/workspace/example#projects/${id}`);
+  await expect(page.getByRole("button", { name: "Открыть черновик кейса" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Завершить проект" }).click();
+  await page.getByRole("button", { name: "Открыть черновик кейса" }).click();
+  const draft = page.getByRole("region", { name: "Черновик кейса" });
+  await expect(draft.getByRole("heading", { name: project.name })).toBeVisible();
+  await expect(draft.getByText(project.description)).toHaveCount(0);
+});
+
 test("the owner confirms project access with a password and a viewer has no management controls", async ({ page }) => {
   const root = "**/api/v1/workspaces/example";
   const id = "00000000-0000-4000-8000-000000000001";

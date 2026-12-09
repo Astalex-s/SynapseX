@@ -30,7 +30,7 @@ from synapsex.modules.planning.router import task_router
 from synapsex.modules.planning.schema import tasks
 from synapsex.modules.planning.tasks import TaskService
 from synapsex.modules.projects.router import project_router
-from synapsex.modules.projects.schema import project_milestones, projects
+from synapsex.modules.projects.schema import portfolio_drafts, project_milestones, projects
 from synapsex.modules.projects.service import ProjectService
 
 ORIGIN = "https://synapsex.test"
@@ -334,6 +334,25 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
                     left.put(access_url, json=change_access, headers=left_auth).status_code == 200
                 )
             assert right.get(project_url).json()["project_owner"] is False
+            draft_url = f"{project_url}/portfolio-draft"
+            completion_url = f"{project_url}/completion"
+            assert left.post(draft_url, headers=left_auth).status_code == 409
+            assert right.post(draft_url, headers=right_auth).status_code == 404
+            complete = left.patch(
+                completion_url, json={"completed": True}, headers={**left_auth, "If-Match": '"3"'}
+            )
+            assert complete.status_code == 200 and complete.json()["completed_at"]
+            assert (
+                left.patch(
+                    completion_url,
+                    json={"completed": False},
+                    headers={**left_auth, "If-Match": '"3"'},
+                ).status_code
+                == 409
+            )
+            draft = left.post(draft_url, headers=left_auth)
+            assert draft.status_code == 200 and draft.json()["body"] == ""
+            assert left.post(draft_url, headers=left_auth).json() == draft.json()
             assert right.get(project_files).json()["items"][0]["id"] == scanned_id
             assert right.get(f"{file_url}/content").content == b"plan"
             assert (
@@ -429,6 +448,9 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             conn.execute(delete(tasks).where(tasks.c.workspace_id.in_(scopes)))
             conn.execute(
                 delete(project_milestones).where(project_milestones.c.workspace_id.in_(scopes))
+            )
+            conn.execute(
+                delete(portfolio_drafts).where(portfolio_drafts.c.workspace_id.in_(scopes))
             )
             conn.execute(delete(projects).where(projects.c.workspace_id.in_(scopes)))
             conn.execute(delete(sessions).where(sessions.c.user_id.in_(actors)))

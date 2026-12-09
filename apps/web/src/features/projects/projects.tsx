@@ -35,11 +35,14 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
   const [archiveError, setArchiveError] = useState("");
   const [conflict, setConflict] = useState(false);
 
-  async function toggleArchive(current: Project) {
+  const [draft, setDraft] = useState<components["schemas"]["PortfolioDraft"]>();
+
+  async function changeProject(current: Project, action: "archive" | "completion") {
     setArchiveBusy(true);
     setArchiveError("");
     try {
-      setProject(await write<Project>(`${url}/archive`, { archived: !current.archived_at },
+      const payload = action === "archive" ? { archived: !current.archived_at } : { completed: !current.completed_at };
+      setProject(await write<Project>(`${url}/${action}`, payload,
         "PATCH", { "If-Match": `"${current.version}"` }));
     } catch (failure) {
       setArchiveError(workspaceErrorMessage(failure));
@@ -47,6 +50,15 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
     } finally {
       setArchiveBusy(false);
     }
+  }
+
+  async function openDraft() {
+    setArchiveBusy(true);
+    setArchiveError("");
+    try {
+      setDraft(await write<components["schemas"]["PortfolioDraft"]>(`${url}/portfolio-draft`, undefined, "POST"));
+    } catch (failure) { setArchiveError(workspaceErrorMessage(failure)); }
+    finally { setArchiveBusy(false); }
   }
 
   useEffect(() => {
@@ -71,9 +83,18 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
         <h2>{project.name}</h2>
         {canEdit && project.project_owner !== false && <IconAction icon={project.archived_at ? "restore" : "archive"}
           label={project.archived_at ? "Восстановить проект" : "Архивировать проект"}
-          disabled={archiveBusy || conflict} onClick={() => void toggleArchive(project)} />}
+          disabled={archiveBusy || conflict} onClick={() => void changeProject(project, "archive")} />}
       </div>
       {project.archived_at && <p role="status">Проект в архиве.</p>}
+      {project.completed_at && <p role="status">Проект завершён.</p>}
+      {canEdit && project.project_owner !== false && <div className={common.actions}>
+        <IconAction icon={project.completed_at ? "reopen" : "complete"}
+          label={project.completed_at ? "Вернуть проект в работу" : "Завершить проект"}
+          disabled={archiveBusy || conflict} onClick={() => void changeProject(project, "completion")} />
+        {project.completed_at && <button type="button" disabled={archiveBusy || conflict}
+          onClick={() => void openDraft()}>Открыть черновик кейса</button>}
+      </div>}
+      {draft && <section aria-label="Черновик кейса"><h3>{draft.title}</h3>{draft.body && <p>{draft.body}</p>}</section>}
       {archiveError && <p role="alert">{archiveError}</p>}
       {conflict && <button type="button" onClick={() => {
         setProject(undefined);

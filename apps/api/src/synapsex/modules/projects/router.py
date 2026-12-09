@@ -28,7 +28,16 @@ from .milestones import (
     MilestoneNotFound,
     MilestonePage,
 )
-from .service import Project, ProjectArchive, ProjectInput, ProjectPage, ProjectService
+from .service import (
+    PortfolioDraft,
+    Project,
+    ProjectArchive,
+    ProjectCompletion,
+    ProjectInput,
+    ProjectNotCompleted,
+    ProjectPage,
+    ProjectService,
+)
 
 OVERVIEW_TASK_LIMIT = 5
 
@@ -113,6 +122,54 @@ def project_router(
             raise ApiProblem(409, "version_conflict", "Проект уже изменился") from error
         response.headers["ETag"] = f'"{project.version}"'
         return project
+
+    @router.patch(
+        "/{project_id}/completion",
+        operation_id="set_project_completion",
+        responses={**problem_responses(400, 409, 428), 200: {"headers": VERSION_HEADERS}},
+    )
+    def set_completion(
+        workspace_id: UUID,
+        project_id: UUID,
+        payload: ProjectCompletion,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> Project:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            project = service.set_completed(
+                workspace_id, actor, project_id, read_version_tag(if_match), payload.completed
+            )
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Проект уже изменился") from error
+        response.headers["ETag"] = f'"{project.version}"'
+        return project
+
+    @router.post(
+        "/{project_id}/portfolio-draft",
+        operation_id="create_portfolio_draft",
+        responses=problem_responses(409),
+    )
+    def portfolio_draft(
+        workspace_id: UUID,
+        project_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> PortfolioDraft:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            return service.portfolio_draft(workspace_id, actor, project_id)
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "project_not_found", "Проект не найден") from error
+        except ProjectNotCompleted as error:
+            raise ApiProblem(409, "project_not_completed", "Сначала завершите проект") from error
 
     @router.put("/{project_id}/access", operation_id="change_project_access")
     def update_access(

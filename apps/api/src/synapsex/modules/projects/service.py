@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
@@ -13,7 +13,7 @@ from synapsex.modules.planning.inbox import IdempotencyConflict, VersionConflict
 
 from .access import ProjectNotFound, project_access
 from .milestones import MilestoneService
-from .schema import projects
+from .schema import portfolio_drafts, projects
 
 TextWithoutNull = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 
@@ -37,12 +37,27 @@ class ProjectSummary(BaseModel):
 class Project(ProjectSummary):
     description: str
     archived_at: UtcDateTime | None
+    completed_at: UtcDateTime | None = None
     version: int
 
 
 class ProjectArchive(BaseModel):
     model_config = ConfigDict(extra="forbid")
     archived: StrictBool
+
+
+class ProjectCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    completed: StrictBool
+
+
+class PortfolioDraft(BaseModel):
+    title: str
+    body: str
+
+
+class ProjectNotCompleted(Exception):
+    pass
 
 
 class ProjectPage(BaseModel):
@@ -156,6 +171,22 @@ class ProjectService:
     def set_archived(
         self, scope: UUID, actor: UUID, project_id: UUID, version: int, archived: bool
     ) -> Project:
+        return self._set_timestamp(scope, actor, project_id, version, "archived_at", archived)
+
+    def set_completed(
+        self, scope: UUID, actor: UUID, project_id: UUID, version: int, completed: bool
+    ) -> Project:
+        return self._set_timestamp(scope, actor, project_id, version, "completed_at", completed)
+
+    def _set_timestamp(
+        self,
+        scope: UUID,
+        actor: UUID,
+        project_id: UUID,
+        version: int,
+        field: Literal["archived_at", "completed_at"],
+        enabled: bool,
+    ) -> Project:
         access = (project_access(scope, actor, write=True), project.id == project_id)
         with self.engine.begin() as connection:
             row = (
@@ -167,14 +198,14 @@ class ProjectService:
                 raise ProjectNotFound
             if row.version != version:
                 raise VersionConflict
-            if (row.archived_at is not None) != archived:
-                # Change only the project state so links and child records survive restoration.
+            if (row[field] is not None) != enabled:
+                # Completion and archival are independent and preserve the record's links.
                 row = (
                     connection.execute(
                         update(projects)
                         .where(*access)
                         .values(
-                            archived_at=datetime.now(UTC) if archived else None, version=version + 1
+                            {field: datetime.now(UTC) if enabled else None, "version": version + 1}
                         )
                         .returning(projects)
                     )
@@ -182,6 +213,35 @@ class ProjectService:
                     .one()
                 )
         return Project.model_validate(row)
+
+    def portfolio_draft(self, scope: UUID, actor: UUID, project_id: UUID) -> PortfolioDraft:
+        draft = portfolio_drafts.c
+        with self.engine.begin() as connection:
+            source = connection.execute(
+                select(project.name, project.completed_at)
+                .where(project_access(scope, actor, write=True), project.id == project_id)
+                .with_for_update()
+            ).one_or_none()
+            if source is None:
+                raise ProjectNotFound
+            query = select(portfolio_drafts).where(
+                draft.workspace_id == scope, draft.project_id == project_id
+            )
+            existing = connection.execute(query).mappings().one_or_none()
+            if existing is not None:
+                return PortfolioDraft.model_validate(existing)
+            if source.completed_at is None:
+                raise ProjectNotCompleted
+            # Descriptions, orders and attachments may contain private data.
+            created = PortfolioDraft(title=source.name, body="")
+            connection.execute(
+                insert(portfolio_drafts).values(
+                    workspace_id=scope,
+                    project_id=project_id,
+                    **created.model_dump(),
+                )
+            )
+            return created
 
     def list(
         self, scope: UUID, actor: UUID, after: UUID | None, limit: int, *, archived: bool = False
