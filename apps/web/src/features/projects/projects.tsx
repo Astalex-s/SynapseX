@@ -7,6 +7,7 @@ import { localDay } from "../../shared/local-day";
 import common from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import { ProjectMilestones } from "./project-milestones";
+import { Attachments } from "../files/attachments";
 import { ProjectAccess } from "./project-access";
 import styles from "./projects.module.css";
 
@@ -84,6 +85,8 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
       {project.description && <p>{project.description}</p>}
       <ProjectUpcoming url={url} />
       <ProjectMilestones url={`${url}/milestones`} canEdit={canEdit && project.project_owner !== false} />
+      <Attachments root={url.slice(0, url.lastIndexOf("/projects/"))} kind="project" id={project.id}
+        canEdit={canEdit && project.project_owner !== false} />
       {canEdit && project.project_owner !== false && <ProjectAccess url={`${url}/access`} />}
     </>}
   </section>;

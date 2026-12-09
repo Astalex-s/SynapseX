@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { components } from "@synapsex/api-client";
 import { IconAction } from "../../shared/icon-action";
+import { Attachments } from "../files/attachments";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import common from "../../shared/record-list.module.css";
 import { eventInstant, localDateTime } from "../planning/event-time";
@@ -343,5 +344,6 @@ function OrderDialog({ url, workspaceId, id, canEdit, onClose, onSaved }: {
       {history?.next_cursor && <button disabled={historyBusy} type="button"
         onClick={() => void loadHistory(history.next_cursor ?? undefined)}>Ещё переходы</button>}
     </section>}
+    {id && base && <Attachments root={url.slice(0, -"/orders".length)} kind="order" id={id} canEdit={canEdit} />}
   </dialog>;
 }

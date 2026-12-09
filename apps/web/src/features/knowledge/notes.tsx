@@ -6,6 +6,7 @@ import { IconAction } from "../../shared/icon-action";
 import common from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import styles from "./notes.module.css";
+import { Attachments } from "../files/attachments";
 
 type Note = components["schemas"]["Note"];
 type NotePage = components["schemas"]["NotePage"];
@@ -231,5 +232,6 @@ export function NoteDialog({ url, id, canEdit, onClose, onSaved }: {
         onChange={(event) => setDraft({ ...draft, pinned: event.target.checked })} /> Закрепить</label>
       <button disabled={busy || conflict || !draft.title.trim()}>Сохранить заметку</button>
     </form> : <><h3>{draft.title}</h3><NoteBody body={draft.body} /></>)}
+    {id && base && <Attachments root={url.slice(0, -"/notes".length)} kind="note" id={id} canEdit={canEdit} />}
   </dialog>;
 }

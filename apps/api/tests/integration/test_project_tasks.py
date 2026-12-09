@@ -16,6 +16,7 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.files.links import links
 from synapsex.modules.files.quarantine import Quarantine, files
 from synapsex.modules.files.router import files_router
 from synapsex.modules.files.scanner import ScanUnavailable, ScanVerdict
@@ -262,6 +263,27 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             assert [item["id"] for item in later] == [str(task_ids[5])]
             assert right.get(overview).status_code == 404
             project_url = f"{root}/projects/{project}"
+            note_id = left.get(f"{root}/notes?status=archived").json()["items"][0]["id"]
+            project_files = f"{files_url}/links/project/{project}"
+            note_files = f"{files_url}/links/note/{note_id}"
+            scanned_id = valid.json()["id"]
+            for url in (note_files, project_files, project_files):
+                assert (
+                    left.put(
+                        f"{url}/{scanned_id}", json={"linked": True}, headers=left_auth
+                    ).status_code
+                    == 200
+                )
+            assert left.get(note_files).json()["items"][0]["id"] == scanned_id
+            assert right.get(project_files).status_code == 404
+            assert right.get(note_files).json()["items"] == []
+            assert right.get(f"{file_url}/content").status_code == 404
+            assert (
+                right.put(
+                    f"{note_files}/{scanned_id}", json={"linked": False}, headers=right_auth
+                ).status_code
+                == 404
+            )
             archive_url = f"{project_url}/archive"
             version_one = {"If-Match": '"1"'}
             before = left.get(f"{project_url}/milestones").json()
@@ -302,6 +324,14 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
                     left.put(access_url, json=change_access, headers=left_auth).status_code == 200
                 )
             assert right.get(project_url).json()["project_owner"] is False
+            assert right.get(project_files).json()["items"][0]["id"] == scanned_id
+            assert right.get(f"{file_url}/content").content == b"plan"
+            assert (
+                right.put(
+                    f"{project_files}/{scanned_id}", json={"linked": False}, headers=right_auth
+                ).status_code
+                == 404
+            )
             assert right.get(overview).json() == items
             assert right.get(f"{project_url}/milestones").json() == before
             assert (
@@ -319,6 +349,13 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             )
             assert right.get(project_url).status_code == 404
             assert (
+                left.put(
+                    f"{project_files}/{scanned_id}", json={"linked": False}, headers=left_auth
+                ).status_code
+                == 200
+            )
+            assert right.get(f"{file_url}/content").content == b"plan"
+            assert (
                 left.patch(
                     f"{task}/details",
                     json={**payload, "project_id": None},
@@ -332,6 +369,8 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             ]
     finally:
         with owner.begin() as conn:
+            for table in links.values():
+                conn.execute(delete(table).where(table.c.workspace_id.in_(scopes)))
             conn.execute(delete(files).where(files.c.workspace_id.in_(scopes)))
             conn.execute(delete(versions).where(versions.c.workspace_id.in_(scopes)))
             conn.execute(delete(knowledge_items).where(knowledge_items.c.workspace_id.in_(scopes)))

@@ -3,6 +3,7 @@ from urllib.parse import quote, unquote
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Request, Response
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from synapsex.api_contract import ApiProblem, problem_responses
@@ -12,6 +13,7 @@ from synapsex.modules.planning.inbox import IdempotencyConflict
 from synapsex.modules.planning.router import IdempotencyKey, PageLimit, authorize_workspace
 
 from .inspection import MAX_FILE_BYTES, InvalidFile
+from .links import Target, TargetNotFound
 from .quarantine import (
     FileIntegrityError,
     FileNotClean,
@@ -21,6 +23,11 @@ from .quarantine import (
     QuarantinedFile,
 )
 from .scanner import ScanUnavailable
+
+
+class FileLinkChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    linked: StrictBool
 
 
 def files_router(
@@ -45,9 +52,50 @@ def files_router(
         cookie: SessionCookie = None,
         after: UUID | None = None,
         limit: PageLimit = 25,
+        attachable: bool = False,
     ) -> FilePage:
-        authorize_workspace(identity, scope, cookie, origin)
-        return service(response).list(scope, after, limit)
+        actor = authorize_workspace(identity, scope, cookie, origin)
+        return service(response).list(scope, actor, after, limit, attachable=attachable)
+
+    @router.get("/links/{kind}/{target_id}", operation_id="list_linked_files")
+    def list_linked(
+        scope: UUID,
+        kind: Target,
+        target_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        after: UUID | None = None,
+        limit: PageLimit = 25,
+    ) -> FilePage:
+        actor = authorize_workspace(identity, scope, cookie, origin)
+        try:
+            return service(response).list(scope, actor, after, limit, target=(kind, target_id))
+        except TargetNotFound as error:
+            raise ApiProblem(404, "file_target_not_found", "Связанная запись недоступна") from error
+
+    @router.put(
+        "/links/{kind}/{target_id}/{file_id}",
+        operation_id="change_file_link",
+        responses=problem_responses(409),
+    )
+    def change_link(
+        scope: UUID,
+        kind: Target,
+        target_id: UUID,
+        file_id: UUID,
+        payload: FileLinkChange,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> None:
+        actor = authorize_workspace(identity, scope, cookie, origin, (request_origin, csrf))
+        try:
+            service(response).change_link(scope, actor, kind, target_id, file_id, payload.linked)
+        except (FileNotFound, TargetNotFound) as error:
+            raise ApiProblem(404, "file_link_not_found", "Файл или запись недоступны") from error
+        except FileNotClean as error:
+            raise ApiProblem(409, "file_not_clean", "Сначала проверьте файл") from error
 
     @router.post("/{file_id}/scan", operation_id="scan_file")
     def scan_file(
@@ -58,9 +106,9 @@ def files_router(
         request_origin: OriginHeader = None,
         csrf: CsrfHeader = None,
     ) -> QuarantinedFile:
-        authorize_workspace(identity, scope, cookie, origin, (request_origin, csrf))
+        actor = authorize_workspace(identity, scope, cookie, origin, (request_origin, csrf))
         try:
-            return service(response).scan(scope, file_id)
+            return service(response).scan(scope, actor, file_id)
         except FileNotFound as error:
             raise ApiProblem(404, "file_not_found", "Файл не найден") from error
         except (ScanUnavailable, FileIntegrityError, OSError) as error:
@@ -80,10 +128,10 @@ def files_router(
         },
     )
     def download_file(scope: UUID, file_id: UUID, cookie: SessionCookie = None) -> Response:
-        authorize_workspace(identity, scope, cookie, origin)
+        actor = authorize_workspace(identity, scope, cookie, origin)
         response = Response()
         try:
-            record, data = service(response).download(scope, file_id)
+            record, data = service(response).download(scope, actor, file_id)
         except FileNotFound as error:
             raise ApiProblem(404, "file_not_found", "Файл не найден") from error
         except FileNotClean as error:
@@ -127,7 +175,7 @@ def files_router(
         request_origin: OriginHeader = None,
         csrf: CsrfHeader = None,
     ) -> QuarantinedFile:
-        await run_in_threadpool(
+        actor = await run_in_threadpool(
             authorize_workspace, identity, scope, cookie, origin, (request_origin, csrf)
         )
         target = service(response)
@@ -140,7 +188,9 @@ def files_router(
             body.extend(chunk)
         try:
             name = unquote(file_name, errors="strict")
-            return await run_in_threadpool(target.store, scope, key, name, bytes(body))
+            return await run_in_threadpool(target.store, scope, actor, key, name, bytes(body))
+        except FileNotFound as error:
+            raise ApiProblem(404, "file_not_found", "Файл не найден") from error
         except UnicodeDecodeError as error:
             raise ApiProblem(422, "invalid_file_name", "Недопустимое имя файла") from error
         except InvalidFile as error:
