@@ -2,6 +2,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from synapsex.identity.database import database_url
+from synapsex.modules.ai.ledger import budgets
 from synapsex.modules.crm.schema import orders
 from synapsex.modules.files.quarantine import files
 from synapsex.modules.knowledge.articles import items
@@ -20,6 +21,7 @@ metadata = list(
             task_reminders.metadata,
             projects.metadata,
             notes.metadata,
+            budgets.metadata,
             items.metadata,
             files.metadata,
         )
