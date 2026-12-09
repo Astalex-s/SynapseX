@@ -28,6 +28,13 @@ from .milestones import (
     MilestoneNotFound,
     MilestonePage,
 )
+from .portfolio import (
+    CaseNotReady,
+    CasePublication,
+    ConfirmCasePublication,
+    Portfolio,
+    PortfolioContent,
+)
 from .service import (
     PortfolioDraft,
     Project,
@@ -170,6 +177,77 @@ def project_router(
             raise ApiProblem(404, "project_not_found", "Проект не найден") from error
         except ProjectNotCompleted as error:
             raise ApiProblem(409, "project_not_completed", "Сначала завершите проект") from error
+
+    @router.patch(
+        "/{project_id}/portfolio-draft",
+        operation_id="edit_portfolio_draft",
+        responses=problem_responses(400, 409, 428),
+    )
+    def edit_draft(
+        workspace_id: UUID,
+        project_id: UUID,
+        payload: PortfolioContent,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> int:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            return Portfolio(service.engine).edit(
+                workspace_id, actor, project_id, read_version_tag(if_match), payload
+            )
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "case_not_found", "Кейс не найден") from error
+        except VersionConflict as error:
+            raise ApiProblem(409, "version_conflict", "Черновик уже изменился") from error
+
+    @router.post(
+        "/{project_id}/portfolio-publication",
+        operation_id="publish_portfolio_case",
+        responses=problem_responses(400, 409, 428),
+    )
+    def publish_case(
+        workspace_id: UUID,
+        project_id: UUID,
+        payload: ConfirmCasePublication,
+        response: Response,
+        if_match: IfMatch = None,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> CasePublication:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            return Portfolio(service.engine).publish(
+                workspace_id, actor, project_id, read_version_tag(if_match)
+            )
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "case_not_found", "Кейс не найден") from error
+        except CaseNotReady as error:
+            raise ApiProblem(
+                409, "case_not_ready", "Завершите проект и заполните текст кейса"
+            ) from error
+        except VersionConflict as error:
+            raise ApiProblem(
+                409, "version_conflict", "Черновик изменился после проверки"
+            ) from error
+
+    @router.put("/{project_id}/portfolio-publication", operation_id="unpublish_portfolio_case")
+    def unpublish_case(
+        workspace_id: UUID,
+        project_id: UUID,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> None:
+        service, actor = authorize(workspace_id, cookie, response, (request_origin, csrf))
+        try:
+            Portfolio(service.engine).unpublish(workspace_id, actor, project_id)
+        except ProjectNotFound as error:
+            raise ApiProblem(404, "case_not_found", "Кейс не найден") from error
 
     @router.put("/{project_id}/access", operation_id="change_project_access")
     def update_access(

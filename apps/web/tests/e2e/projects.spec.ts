@@ -18,8 +18,16 @@ test("completes a project and opens its private case draft", async ({ page }) =>
     return route.fulfill({ json: { ...project, completed_at: "2026-12-09T12:00:00Z", version: 2 } });
   });
   await page.route(url + "/portfolio-draft", (route) => {
-    expect(route.request().method()).toBe("POST");
-    return route.fulfill({ json: { title: project.name, body: "" } });
+    if (route.request().method() === "PATCH") {
+      expect(route.request().headers()["if-match"]).toBe('"1"');
+      return route.fulfill({ json: 2 });
+    }
+    return route.fulfill({ json: { title: project.name, body: "", version: 1 } });
+  });
+  await page.route(url + "/portfolio-publication", (route) => {
+    expect(route.request().headers()["if-match"]).toBe('"2"');
+    expect(route.request().postDataJSON()).toEqual({ reviewed: true });
+    return route.fulfill({ json: { id } });
   });
   await page.goto(`/workspace/example#projects/${id}`);
   await expect(page.getByRole("button", { name: "Открыть черновик кейса" })).toHaveCount(0);
@@ -28,6 +36,18 @@ test("completes a project and opens its private case draft", async ({ page }) =>
   const draft = page.getByRole("region", { name: "Черновик кейса" });
   await expect(draft.getByRole("heading", { name: project.name })).toBeVisible();
   await expect(draft.getByText(project.description)).toHaveCount(0);
+  const publish = draft.getByRole("button", { name: "Опубликовать кейс" });
+  await expect(publish).toBeDisabled();
+  await draft.getByRole("textbox", { name: "Текст кейса" }).fill("Публичное описание");
+  await draft.getByRole("button", { name: "Сохранить черновик" }).click();
+  await draft.getByRole("checkbox").check();
+  await publish.click();
+  await expect(draft.getByRole("link", { name: "Публичная ссылка" })).toHaveAttribute("href", `/portfolio/${id}`);
+  await page.route(`**/api/v1/portfolio/${id}`, (route) =>
+    route.fulfill({ json: { title: "Публичный кейс", body: "<script>Обычный текст</script>" } }));
+  await page.goto(`/portfolio/${id}`);
+  await expect(page.getByRole("heading", { name: "Публичный кейс" })).toBeVisible();
+  await expect(page.getByText("<script>Обычный текст</script>", { exact: true })).toBeVisible();
 });
 
 test("the owner confirms project access with a password and a viewer has no management controls", async ({ page }) => {

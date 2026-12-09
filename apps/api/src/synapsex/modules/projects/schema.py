@@ -51,11 +51,28 @@ portfolio_drafts = Table(
     Column("project_id", Uuid, primary_key=True),
     Column("title", Text, nullable=False),
     Column("body", Text, nullable=False),
+    Column("version", BigInteger, nullable=False, server_default=text("1")),
     ForeignKeyConstraint(
         ["workspace_id", "project_id"],
         ["projects.workspace_id", "projects.id"],
         name="fk_portfolio_draft_project",
     ),
+)
+
+portfolio_publications = Table(
+    "portfolio_publications",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("workspace_id", Uuid, nullable=False),
+    Column("project_id", Uuid, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "project_id"],
+        ["portfolio_drafts.workspace_id", "portfolio_drafts.project_id"],
+        name="fk_publication_draft",
+    ),
+    UniqueConstraint("workspace_id", "project_id", name="uq_publication_project"),
 )
 
 project_milestones = Table(

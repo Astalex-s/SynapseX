@@ -7,6 +7,7 @@ import { localDay } from "../../shared/local-day";
 import common from "../../shared/record-list.module.css";
 import { json, WorkspaceApiError, workspaceErrorMessage, write } from "../../shared/workspace-api";
 import { ProjectMilestones } from "./project-milestones";
+import { PortfolioEditor } from "./portfolio-editor";
 import { Attachments } from "../files/attachments";
 import { ProjectAccess } from "./project-access";
 import styles from "./projects.module.css";
@@ -92,9 +93,11 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
           label={project.completed_at ? "Вернуть проект в работу" : "Завершить проект"}
           disabled={archiveBusy || conflict} onClick={() => void changeProject(project, "completion")} />
         {project.completed_at && <button type="button" disabled={archiveBusy || conflict}
-          onClick={() => void openDraft()}>Открыть черновик кейса</button>}
+          onClick={() => draft ? setDraft(undefined) : void openDraft()}>
+          {draft ? "Закрыть черновик" : "Открыть черновик кейса"}
+        </button>}
       </div>}
-      {draft && <section aria-label="Черновик кейса"><h3>{draft.title}</h3>{draft.body && <p>{draft.body}</p>}</section>}
+      {draft && <PortfolioEditor url={url} initial={draft} completed={Boolean(project.completed_at)} />}
       {archiveError && <p role="alert">{archiveError}</p>}
       {conflict && <button type="button" onClick={() => {
         setProject(undefined);

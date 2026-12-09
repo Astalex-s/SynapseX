@@ -29,8 +29,14 @@ from synapsex.modules.knowledge.search import search_router
 from synapsex.modules.planning.router import task_router
 from synapsex.modules.planning.schema import tasks
 from synapsex.modules.planning.tasks import TaskService
+from synapsex.modules.projects.portfolio import Portfolio
 from synapsex.modules.projects.router import project_router
-from synapsex.modules.projects.schema import portfolio_drafts, project_milestones, projects
+from synapsex.modules.projects.schema import (
+    portfolio_drafts,
+    portfolio_publications,
+    project_milestones,
+    projects,
+)
 from synapsex.modules.projects.service import ProjectService
 
 ORIGIN = "https://synapsex.test"
@@ -353,6 +359,37 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             draft = left.post(draft_url, headers=left_auth)
             assert draft.status_code == 200 and draft.json()["body"] == ""
             assert left.post(draft_url, headers=left_auth).json() == draft.json()
+            publish_url = f"{project_url}/portfolio-publication"
+            first_version = {**left_auth, "If-Match": '"1"'}
+            assert (
+                left.post(publish_url, json={"reviewed": True}, headers=first_version).status_code
+                == 409
+            )
+            case_content = {"title": "Public title", "body": "Public body"}
+            assert left.patch(draft_url, json=case_content, headers=first_version).json() == 2
+            assert (
+                left.post(publish_url, json={"reviewed": False}, headers=first_version).status_code
+                == 422
+            )
+            assert (
+                left.post(publish_url, json={"reviewed": True}, headers=first_version).status_code
+                == 409
+            )
+            second_version = {**left_auth, "If-Match": '"2"'}
+            published = left.post(publish_url, json={"reviewed": True}, headers=second_version)
+            assert published.status_code == 200
+            case_id = UUID(published.json()["id"])
+            assert Portfolio(runtime).get_public(case_id).model_dump() == case_content
+            assert (
+                left.patch(
+                    draft_url, json={**case_content, "body": "Private edit"}, headers=second_version
+                ).json()
+                == 3
+            )
+            assert Portfolio(runtime).get_public(case_id).model_dump() == case_content
+            assert right.put(publish_url, headers=right_auth).status_code == 404
+            assert left.put(publish_url, headers=left_auth).status_code == 200
+            assert left.post(draft_url, headers=left_auth).json()["publication_id"] is None
             assert right.get(project_files).json()["items"][0]["id"] == scanned_id
             assert right.get(f"{file_url}/content").content == b"plan"
             assert (
@@ -448,6 +485,11 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             conn.execute(delete(tasks).where(tasks.c.workspace_id.in_(scopes)))
             conn.execute(
                 delete(project_milestones).where(project_milestones.c.workspace_id.in_(scopes))
+            )
+            conn.execute(
+                delete(portfolio_publications).where(
+                    portfolio_publications.c.workspace_id.in_(scopes)
+                )
             )
             conn.execute(
                 delete(portfolio_drafts).where(portfolio_drafts.c.workspace_id.in_(scopes))

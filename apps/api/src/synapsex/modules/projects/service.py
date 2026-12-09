@@ -13,7 +13,7 @@ from synapsex.modules.planning.inbox import IdempotencyConflict, VersionConflict
 
 from .access import ProjectNotFound, project_access
 from .milestones import MilestoneService
-from .schema import portfolio_drafts, projects
+from .schema import portfolio_drafts, portfolio_publications, projects
 
 TextWithoutNull = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 
@@ -54,6 +54,8 @@ class ProjectCompletion(BaseModel):
 class PortfolioDraft(BaseModel):
     title: str
     body: str
+    version: int = 1
+    publication_id: UUID | None = None
 
 
 class ProjectNotCompleted(Exception):
@@ -229,7 +231,15 @@ class ProjectService:
             )
             existing = connection.execute(query).mappings().one_or_none()
             if existing is not None:
-                return PortfolioDraft.model_validate(existing)
+                published = portfolio_publications.c
+                publication_id = connection.scalar(
+                    select(published.id).where(
+                        published.workspace_id == scope, published.project_id == project_id
+                    )
+                )
+                return PortfolioDraft.model_validate(existing).model_copy(
+                    update={"publication_id": publication_id}
+                )
             if source.completed_at is None:
                 raise ProjectNotCompleted
             # Descriptions, orders and attachments may contain private data.
@@ -238,7 +248,8 @@ class ProjectService:
                 insert(portfolio_drafts).values(
                     workspace_id=scope,
                     project_id=project_id,
-                    **created.model_dump(),
+                    title=created.title,
+                    body=created.body,
                 )
             )
             return created

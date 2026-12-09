@@ -2,12 +2,13 @@ from datetime import timedelta
 from os import environ
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from fastapi import FastAPI, Response
 from pydantic import BaseModel
 from sqlalchemy import create_engine
 
-from synapsex.api_contract import register_problem_handlers
+from synapsex.api_contract import ApiProblem, problem_responses, register_problem_handlers
 from synapsex.identity.database import database_url
 from synapsex.identity.router import identity_router
 from synapsex.identity.service import IdentityService
@@ -34,6 +35,8 @@ from synapsex.modules.planning.router import (
     task_router,
 )
 from synapsex.modules.planning.tasks import TaskService
+from synapsex.modules.projects.access import ProjectNotFound
+from synapsex.modules.projects.portfolio import Portfolio, PublishedCase
 from synapsex.modules.projects.router import project_router
 from synapsex.modules.projects.service import ProjectService
 from synapsex.modules.security.encryption import Keyring
@@ -98,6 +101,21 @@ app.include_router(
     article_router(identity, Articles(engine) if engine is not None else None, public_origin)
 )
 app.include_router(vault_router(identity, vault, public_origin))
+
+
+@app.get(
+    "/api/v1/portfolio/{case_id}",
+    operation_id="get_published_case",
+    responses=problem_responses(404, 503),
+)
+def get_published_case(case_id: UUID, response: Response) -> PublishedCase:
+    if engine is None:
+        raise ApiProblem(503, "portfolio_unavailable", "Портфолио недоступно")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return Portfolio(engine).get_public(case_id)
+    except ProjectNotFound as error:
+        raise ApiProblem(404, "case_not_found", "Кейс не найден") from error
 
 
 class HealthResponse(BaseModel):
