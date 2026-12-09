@@ -93,7 +93,13 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
     api.include_router(note_router(identity, Notes(runtime), ORIGIN))
     api.include_router(article_router(identity, Articles(runtime), ORIGIN))
     api.include_router(search_router(identity, runtime, ORIGIN))
-    api.include_router(files_router(identity, Quarantine(runtime, tmp_path, scan_fixture), ORIGIN))
+    api.include_router(
+        files_router(
+            identity,
+            Quarantine(runtime, tmp_path, scan_fixture, retention=timedelta(days=7)),
+            ORIGIN,
+        )
+    )
     api.include_router(task_router(identity, planning, ORIGIN))
     api.include_router(project_router(identity, project_service, ORIGIN, planning))
     root = f"/api/v1/workspaces/{scope}"
@@ -277,6 +283,10 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             assert left.get(note_files).json()["items"][0]["id"] == scanned_id
             assert right.get(project_files).status_code == 404
             assert right.get(note_files).json()["items"] == []
+            lifecycle = f"{file_url}/lifecycle"
+            assert (
+                left.put(lifecycle, json={"action": "trash"}, headers=left_auth).status_code == 409
+            )
             assert right.get(f"{file_url}/content").status_code == 404
             assert (
                 right.put(
@@ -364,6 +374,47 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
                 == 200
             )
             assert left.get(f"{task}/project").json() is None
+            assert (
+                left.put(
+                    f"{note_files}/{scanned_id}", json={"linked": False}, headers=left_auth
+                ).status_code
+                == 200
+            )
+            assert left.put(lifecycle, json={"action": "trash"}, headers=left_auth).json()[
+                "trashed_at"
+            ]
+            assert left.get(f"{file_url}/content").status_code == 404
+            assert left.get(f"{files_url}?trash=true").json()["items"][0]["id"] == scanned_id
+            assert (
+                left.put(
+                    f"{note_files}/{scanned_id}", json={"linked": True}, headers=left_auth
+                ).status_code
+                == 404
+            )
+            assert (
+                left.put(lifecycle, json={"action": "purge"}, headers=left_auth).status_code == 409
+            )
+            assert (
+                left.put(lifecycle, json={"action": "restore"}, headers=left_auth).json()[
+                    "trashed_at"
+                ]
+                is None
+            )
+            assert left.get(f"{file_url}/content").content == b"plan"
+            assert (
+                left.put(lifecycle, json={"action": "trash"}, headers=left_auth).status_code == 200
+            )
+            with owner.begin() as conn:
+                conn.execute(
+                    update(files)
+                    .where(files.c.id == UUID(scanned_id))
+                    .values(trashed_at=datetime.now(UTC) - timedelta(days=8))
+                )
+            assert (
+                left.put(lifecycle, json={"action": "purge"}, headers=left_auth).status_code == 200
+            )
+            assert left.get(f"{files_url}?trash=true").json()["items"] == []
+            assert not any(path.read_bytes() == b"plan" for path in tmp_path.glob("*/*"))
             assert [item["id"] for item in left.get(overview).json()] == [
                 str(task_id) for task_id in task_ids[1:6]
             ]

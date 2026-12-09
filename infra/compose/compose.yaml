@@ -15,6 +15,7 @@ services:
     environment:
       SYNAPSEX_QUARANTINE_ROOT: /var/lib/synapsex/quarantine
       SYNAPSEX_CLAMD_HOST: ${SYNAPSEX_CLAMD_HOST:-}
+      SYNAPSEX_FILE_RETENTION_DAYS: ${SYNAPSEX_FILE_RETENTION_DAYS:-}
     volumes:
       - file_quarantine:/var/lib/synapsex/quarantine
     healthcheck:

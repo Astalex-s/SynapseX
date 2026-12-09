@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote, unquote
 from uuid import UUID
 
@@ -16,9 +16,11 @@ from .inspection import MAX_FILE_BYTES, InvalidFile
 from .links import Target, TargetNotFound
 from .quarantine import (
     FileIntegrityError,
+    FileInUse,
     FileNotClean,
     FileNotFound,
     FilePage,
+    FileRetentionActive,
     Quarantine,
     QuarantinedFile,
 )
@@ -28,6 +30,11 @@ from .scanner import ScanUnavailable
 class FileLinkChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     linked: StrictBool
+
+
+class FileLifecycleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["trash", "restore", "purge"]
 
 
 def files_router(
@@ -53,9 +60,48 @@ def files_router(
         after: UUID | None = None,
         limit: PageLimit = 25,
         attachable: bool = False,
+        trash: bool = False,
     ) -> FilePage:
         actor = authorize_workspace(identity, scope, cookie, origin)
-        return service(response).list(scope, actor, after, limit, attachable=attachable)
+        return service(response).list(
+            scope, actor, after, limit, attachable=attachable, trash=trash
+        )
+
+    @router.put(
+        "/{file_id}/lifecycle",
+        operation_id="change_file_lifecycle",
+        responses=problem_responses(409),
+    )
+    def lifecycle(
+        scope: UUID,
+        file_id: UUID,
+        payload: FileLifecycleChange,
+        response: Response,
+        cookie: SessionCookie = None,
+        request_origin: OriginHeader = None,
+        csrf: CsrfHeader = None,
+    ) -> QuarantinedFile | None:
+        actor = authorize_workspace(identity, scope, cookie, origin, (request_origin, csrf))
+        target = service(response)
+        try:
+            if payload.action == "purge":
+                target.purge(scope, actor, file_id)
+                return None
+            return target.change_trash(scope, actor, file_id, payload.action == "trash")
+        except FileNotFound as error:
+            if payload.action == "purge":
+                return None
+            raise ApiProblem(404, "file_not_found", "Файл не найден") from error
+        except FileInUse as error:
+            raise ApiProblem(409, "file_in_use", "Сначала удалите все связи файла") from error
+        except FileRetentionActive as error:
+            raise ApiProblem(
+                409, "file_retained", "Срок хранения файла ещё не истёк или не задан"
+            ) from error
+        except (FileIntegrityError, OSError) as error:
+            raise ApiProblem(
+                503, "file_content_unavailable", "Содержимое файла недоступно"
+            ) from error
 
     @router.get("/links/{kind}/{target_id}", operation_id="list_linked_files")
     def list_linked(

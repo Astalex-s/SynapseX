@@ -84,8 +84,12 @@ app.include_router(search_router(identity, engine, public_origin))
 quarantine_root = environ.get("SYNAPSEX_QUARANTINE_ROOT")
 scanner_host = environ.get("SYNAPSEX_CLAMD_HOST")
 scanner = ClamScanner(scanner_host) if scanner_host else None
+file_retention_days = environ.get("SYNAPSEX_FILE_RETENTION_DAYS", "")
+file_retention = timedelta(days=int(file_retention_days)) if file_retention_days else None
+if file_retention is not None and file_retention.days < 1:
+    raise ValueError("SYNAPSEX_FILE_RETENTION_DAYS must be a positive number of days")
 quarantine = (
-    Quarantine(engine, Path(quarantine_root), scanner)
+    Quarantine(engine, Path(quarantine_root), scanner, retention=file_retention)
     if engine is not None and quarantine_root
     else None
 )
