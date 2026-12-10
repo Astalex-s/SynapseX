@@ -1,6 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -15,6 +16,10 @@ from synapsex.api_contract import register_problem_handlers
 from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
+from synapsex.modules.ai.accounting import BudgetedGateway
+from synapsex.modules.ai.gateway import Gateway, Model, ModelPrice, ProviderResult, Usage
+from synapsex.modules.ai.ledger import PostgresBudgetLedger, budgets, reservations
+from synapsex.modules.ai.router import generation_router
 from synapsex.modules.crm.orders import OrderService
 from synapsex.modules.files.links import links
 from synapsex.modules.files.quarantine import Quarantine, files
@@ -96,6 +101,15 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
     planning = TaskService(runtime)
     project_service = ProjectService(runtime, OrderService(runtime))
     api.include_router(identity_router(identity, ORIGIN))
+    price = ModelPrice("fixture-v1", "USD", Decimal("1"), Decimal("2"))
+    model = Model("synthetic", "fixture", "fixture-1", "test", 512, 64, price)
+    provider = SyntheticGeneration()
+    gateway = BudgetedGateway(
+        Gateway({model.id: model}, {"fixture": provider}), PostgresBudgetLedger(runtime)
+    )
+    api.include_router(generation_router(identity, gateway, ORIGIN))
+    with owner.begin() as conn:
+        conn.execute(insert(budgets).values(workspace_id=scope, currency="USD", amount=1))
     api.include_router(note_router(identity, Notes(runtime), ORIGIN))
     api.include_router(article_router(identity, Articles(runtime), ORIGIN))
     api.include_router(search_router(identity, runtime, ORIGIN))
@@ -117,6 +131,31 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             left_auth, right_auth = [
                 sign_in(client, actor) for client, actor in zip((left, right), actors, strict=True)
             ]
+            ai_url = f"{root}/ai/generate"
+            run_key = str(uuid4())
+            request = {"model": "synthetic", "prompt": "Synthetic prompt", "max_output_tokens": 16}
+            ai_headers = {**left_auth, "Idempotency-Key": run_key}
+            assert (
+                left.post(ai_url, json=request, headers={"Idempotency-Key": run_key}).status_code
+                == 403
+            )
+            assert (
+                right.post(
+                    f"/api/v1/workspaces/{other_scope}/ai/generate",
+                    json=request,
+                    headers={**right_auth, "Idempotency-Key": run_key},
+                ).status_code
+                == 409
+            )
+            generated = left.post(ai_url, json=request, headers=ai_headers)
+            assert generated.status_code == 200 and generated.headers["Cache-Control"] == "no-store"
+            result = generated.json()
+            assert result["run_id"] == run_key and result["model"] == "synthetic"
+            assert result["price_version"] == "fixture-v1" and Decimal(result["cost"]) == Decimal(
+                "0.000007"
+            )
+            assert left.post(ai_url, json=request, headers=ai_headers).status_code == 409
+            assert provider.calls == 1
             assert_articles(
                 left,
                 right,
@@ -476,6 +515,8 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             ]
     finally:
         with owner.begin() as conn:
+            conn.execute(delete(reservations).where(reservations.c.workspace_id.in_(scopes)))
+            conn.execute(delete(budgets).where(budgets.c.workspace_id.in_(scopes)))
             for table in links.values():
                 conn.execute(delete(table).where(table.c.workspace_id.in_(scopes)))
             conn.execute(delete(files).where(files.c.workspace_id.in_(scopes)))
@@ -501,6 +542,16 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             conn.execute(delete(users).where(users.c.id.in_(actors)))
         runtime.dispose()
         owner.dispose()
+
+
+class SyntheticGeneration:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def generate(self, model: str, prompt: str, max_output_tokens: int) -> ProviderResult:
+        self.calls += 1
+        assert (model, prompt, max_output_tokens) == ("fixture-1", "Synthetic prompt", 16)
+        return ProviderResult("Synthetic result", Usage(3, 2))
 
 
 def scan_fixture(data: bytes) -> ScanVerdict:

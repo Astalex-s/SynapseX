@@ -42,17 +42,25 @@ class BudgetedGateway:
         *,
         input_tokens: int,
         max_output_tokens: int,
+        reserve_full_context: bool = False,
     ) -> Generation:
         candidates = self.gateway.candidates(selection, input_tokens, max_output_tokens)
         currency = candidates[0].price.currency
         if any(model.price.currency != currency for model in candidates):
             raise ModelUnavailable
-        ceiling = Usage(input_tokens, max_output_tokens)
         reservation = Reservation(
             workspace_id,
             run_id,
             currency,
-            max(model.price.cost(ceiling) for model in candidates),
+            max(
+                model.price.cost(
+                    Usage(
+                        model.context_tokens if reserve_full_context else input_tokens,
+                        max_output_tokens,
+                    )
+                )
+                for model in candidates
+            ),
         )
         await self.ledger.reserve(reservation)
         try:

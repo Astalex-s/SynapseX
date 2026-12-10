@@ -44,7 +44,9 @@ PROBLEMS = {
     415: ("unsupported_media_type", "Неподдерживаемый тип данных"),
     422: ("validation_error", "Ошибка проверки данных"),
     428: ("precondition_required", "Требуется условие обновления"),
+    429: ("too_many_requests", "Слишком много запросов"),
     503: ("service_unavailable", "Сервис недоступен"),
+    504: ("gateway_timeout", "Истекло время ожидания провайдера"),
 }
 
 
