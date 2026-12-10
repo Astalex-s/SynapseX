@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy the checked main commit to SynapseX
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,3 +61,60 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:8080/api/v1/health
       - if: always()
         run: docker compose -f infra/compose/compose.yaml down
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Astalex-s/SynapseX'
+    needs: [checks, compose]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build release images
+        run: |
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "synapsex-owner-api:$GITHUB_SHA" apps/api
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "synapsex-owner-web:$GITHUB_SHA" -f apps/web/Dockerfile .
+          docker save "synapsex-owner-api:$GITHUB_SHA" "synapsex-owner-web:$GITHUB_SHA" | gzip -1 > images.tar.gz
+          sha256sum images.tar.gz > images.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: synapsex-release-${{ github.sha }}
+          path: |
+            images.tar.gz
+            images.tar.gz.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: synapsex-owner-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: synapsex-release-${{ github.sha }}
+      - name: Apply release on VPS
+        # The token is only used to confirm that the selected commit is still main.
+        env:
+          DEPLOY_KEY: ${{ secrets.SYNAPSEX_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SYNAPSEX_DEPLOY_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_KEY:?Configure the deployment SSH key}"
+          : "${DEPLOY_KNOWN_HOSTS:?Configure the pinned VPS host key}"
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ]]; then
+            echo 'main advanced while this run was building. Dispatch the latest commit.'
+            exit 1
+          fi
+          umask 077
+          ssh_files=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_files"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_files/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_files/known_hosts"
+          sha256sum --check images.tar.gz.sha256
+          ssh -T -i "$ssh_files/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_files/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=20 synapsex-deploy@45.90.32.94 "release $GITHUB_SHA" < images.tar.gz
