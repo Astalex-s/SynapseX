@@ -94,7 +94,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$pass_file" -in "$work/backup.en
 install -m 0600 "$work/backup.enc" "$backup"
 printf 'Verified encrypted backup: %s\n' "$backup"
 
-"${compose[@]}" -f "$work/release.yaml" run --rm --no-deps --no-build migrate
+"${compose[@]}" -f "$work/release.yaml" run --rm -T --no-deps --pull never migrate
 if ! activate "$work/release.yaml" || ! smoke; then
     printf 'Release failed smoke checks. Restoring previous images, keeping the upgraded database.\n' >&2
     activate "$work/previous.yaml" && smoke || printf 'Previous images require manual recovery.\n' >&2
