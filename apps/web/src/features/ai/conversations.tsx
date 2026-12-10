@@ -10,16 +10,27 @@ type ConversationPage = components["schemas"]["ConversationPage"];
 type ChatMessage = components["schemas"]["ChatMessage"];
 type MessagePage = components["schemas"]["MessagePage"];
 
-export function Conversations({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+export function Conversations({ workspaceId, canEdit, context }: {
+  workspaceId: string; canEdit: boolean; context?: { kind: "order" | "project"; id: string };
+}) {
   const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/ai/conversations`;
   const [selected, setSelected] = useState<Conversation>();
-  return selected ? <History key={selected.id} conversation={selected}
+  const target = context ? { [`${context.kind}_id`]: context.id } : {};
+  return <>
+    {context && <div className={common.actions}>
+      <a href={`#${context.kind === "order" ? "clients" : "projects"}/${context.id}`}>
+        {context.kind === "order" ? "Вернуться к заказу" : "Вернуться к проекту"}
+      </a>
+      <h2>{context.kind === "order" ? "Диалоги заказа" : "Диалоги проекта"}</h2>
+    </div>}
+    {selected ? <History key={selected.id} conversation={selected}
     url={`${url}/${selected.id}/messages`} canEdit={canEdit} onBack={() => setSelected(undefined)} />
-    : <ConversationList url={url} canEdit={canEdit} onOpen={setSelected} />;
+    : <ConversationList url={url} target={target} canEdit={canEdit} onOpen={setSelected} />}
+  </>;
 }
 
-function ConversationList({ url, canEdit, onOpen }: {
-  url: string; canEdit: boolean; onOpen: (conversation: Conversation) => void;
+function ConversationList({ url, target, canEdit, onOpen }: {
+  url: string; target: Record<string, string>; canEdit: boolean; onOpen: (conversation: Conversation) => void;
 }) {
   const [page, setPage] = useState<ConversationPage>();
   const [title, setTitle] = useState("");
@@ -27,22 +38,23 @@ function ConversationList({ url, canEdit, onOpen }: {
   const [busy, setBusy] = useState(true);
   const [revision, setRevision] = useState(0);
   const attempt = useRef<{ title: string; key: string } | undefined>(undefined);
+  const listUrl = Object.keys(target).length ? `${url}?${new URLSearchParams(target)}` : url;
 
   useEffect(() => {
     const request = new AbortController();
-    void json<ConversationPage>(url, { signal: request.signal }).then((result) => {
+    void json<ConversationPage>(listUrl, { signal: request.signal }).then((result) => {
       if (!request.signal.aborted) setPage(result);
     }).catch((failure: unknown) => {
       if (!request.signal.aborted) setError(workspaceErrorMessage(failure));
     }).finally(() => { if (!request.signal.aborted) setBusy(false); });
     return () => request.abort();
-  }, [url, revision]);
+  }, [listUrl, revision]);
 
   async function more(after: string) {
     setBusy(true);
     setError("");
     try {
-      const next = await json<ConversationPage>(`${url}?after=${encodeURIComponent(after)}`);
+      const next = await json<ConversationPage>(`${url}?${new URLSearchParams({ ...target, after })}`);
       setPage((previous) => ({ ...next, items: [...(previous?.items ?? []), ...next.items] }));
     } catch (failure) { setError(workspaceErrorMessage(failure)); }
     finally { setBusy(false); }
@@ -56,13 +68,13 @@ function ConversationList({ url, canEdit, onOpen }: {
     setBusy(true);
     setError("");
     try {
-      onOpen(await write<Conversation>(url, { title: name }, "POST", { "Idempotency-Key": attempt.current.key }));
+      onOpen(await write<Conversation>(url, { title: name, ...target }, "POST", { "Idempotency-Key": attempt.current.key }));
     } catch (failure) { setError(workspaceErrorMessage(failure)); }
     finally { setBusy(false); }
   }
 
   return <section aria-label="Личные диалоги">
-    {canEdit && <form className={common.editor} onSubmit={create}>
+    {canEdit && (page || busy) && <form className={common.editor} onSubmit={create}>
       <label>Название диалога <input value={title} required maxLength={160} disabled={busy}
         onChange={(event) => setTitle(event.target.value)} /></label>
       <button disabled={busy || !title.trim()}>Создать диалог</button>

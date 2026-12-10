@@ -1463,11 +1463,19 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Order Id */
+            order_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
             /** Title */
             title: string;
         };
         /** ConversationInput */
         ConversationInput: {
+            /** Order Id */
+            order_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
             /** Title */
             title: string;
         };
@@ -3213,6 +3221,8 @@ export interface operations {
     list_ai_conversations: {
         parameters: {
             query?: {
+                order_id?: string | null;
+                project_id?: string | null;
                 after?: string | null;
                 limit?: number;
             };

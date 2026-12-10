@@ -82,6 +82,7 @@ function ProjectOverview({ url, canEdit }: { url: string; canEdit: boolean }) {
     {project && <>
       <div className={styles.toolbar}>
         <h2>{project.name}</h2>
+        <a href={`#ai/project/${project.id}`}>Диалоги проекта</a>
         {canEdit && project.project_owner !== false && <IconAction icon={project.archived_at ? "restore" : "archive"}
           label={project.archived_at ? "Восстановить проект" : "Архивировать проект"}
           disabled={archiveBusy || conflict} onClick={() => void changeProject(project, "archive")} />}

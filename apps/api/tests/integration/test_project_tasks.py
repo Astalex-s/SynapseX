@@ -22,7 +22,8 @@ from synapsex.modules.ai.conversations import Conversations, conversations, mess
 from synapsex.modules.ai.gateway import Gateway, Model, ModelPrice, ProviderResult, Usage
 from synapsex.modules.ai.ledger import PostgresBudgetLedger, budgets, reservations
 from synapsex.modules.ai.router import generation_router
-from synapsex.modules.crm.orders import OrderService
+from synapsex.modules.crm.orders import OrderInput, OrderService
+from synapsex.modules.crm.schema import order_status_history, orders
 from synapsex.modules.files.links import links
 from synapsex.modules.files.quarantine import Quarantine, files
 from synapsex.modules.files.router import files_router
@@ -101,7 +102,8 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
     register_problem_handlers(api)
     identity = IdentityService(runtime, timedelta(hours=12))
     planning = TaskService(runtime)
-    project_service = ProjectService(runtime, OrderService(runtime))
+    order_service = OrderService(runtime)
+    project_service = ProjectService(runtime, order_service)
     api.include_router(identity_router(identity, ORIGIN))
     price = ModelPrice("fixture-v1", "USD", Decimal("1"), Decimal("2"))
     model = Model("synthetic", "fixture", "fixture-1", "test", 512, 64, price)
@@ -136,6 +138,33 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             ]
             assert_personal_conversation(
                 left, right, f"{root}/ai/conversations", left_auth, right_auth
+            )
+            order = order_service.create(
+                scope, author, uuid4(), OrderInput(title="Synthetic order", platform="Test")
+            )
+            chat_url = f"{root}/ai/conversations"
+            order_context = {"order_id": str(order.id)}
+            order_headers = {**left_auth, "Idempotency-Key": str(uuid4())}
+            order_payload = {"title": "Order conversation", **order_context}
+            order_chat = left.post(chat_url, json=order_payload, headers=order_headers)
+            assert order_chat.status_code == 201
+            assert left.post(chat_url, json=order_payload, headers=order_headers).json() == (
+                order_chat.json()
+            )
+            assert left.get(chat_url, params=order_context).json()["items"] == [order_chat.json()]
+            assert order_chat.json() not in left.get(chat_url).json()["items"]
+            assert right.get(chat_url, params=order_context).json()["items"] == []
+            assert (
+                right.get(
+                    f"/api/v1/workspaces/{other_scope}/ai/conversations", params=order_context
+                ).status_code
+                == 404
+            )
+            assert (
+                left.post(
+                    chat_url, json={"title": "Order conversation"}, headers=order_headers
+                ).status_code
+                == 409
             )
             ai_url = f"{root}/ai/generate"
             run_key = str(uuid4())
@@ -373,6 +402,23 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             assert left.get(f"{project_url}/milestones").json() == before
             assert left.get(overview).json() == items
             access_url = f"{project_url}/access"
+            context = {"project_id": str(project)}
+            project_chat_headers = {**right_auth, "Idempotency-Key": str(uuid4())}
+            project_chat_payload = {"title": "Project conversation", **context}
+            assert left.get(chat_url, params={**context, **order_context}).status_code == 422
+            assert (
+                left.post(
+                    chat_url, json={**project_chat_payload, **order_context}, headers=order_headers
+                ).status_code
+                == 422
+            )
+            assert right.get(chat_url, params=context).status_code == 404
+            assert (
+                right.post(
+                    chat_url, json=project_chat_payload, headers=project_chat_headers
+                ).status_code
+                == 404
+            )
             change_access = {"email": f"{peer}@example.test", "password": PASSWORD, "grant": True}
             assert (
                 left.put(
@@ -385,6 +431,21 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
                     left.put(access_url, json=change_access, headers=left_auth).status_code == 200
                 )
             assert right.get(project_url).json()["project_owner"] is False
+            project_chat = right.post(
+                chat_url, json=project_chat_payload, headers=project_chat_headers
+            )
+            assert project_chat.status_code == 201
+            project_messages = f"{chat_url}/{project_chat.json()['id']}/messages"
+            assert right.get(chat_url, params={**context, "limit": 1}).json()["items"] == [
+                project_chat.json()
+            ]
+            assert left.get(project_messages).status_code == 404
+            message = {"body": "Project notes"}
+            assert (
+                right.post(project_messages, json=message, headers=project_chat_headers).status_code
+                == 201
+            )
+            assert right.get(project_messages).json()["items"][0]["body"] == message["body"]
             draft_url = f"{project_url}/portfolio-draft"
             completion_url = f"{project_url}/completion"
             assert left.post(draft_url, headers=left_auth).status_code == 409
@@ -459,6 +520,18 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
                 == 200
             )
             assert right.get(project_url).status_code == 404
+            assert right.get(chat_url, params=context).status_code == 404
+            assert right.get(project_messages).status_code == 404
+            assert (
+                right.post(project_messages, json=message, headers=project_chat_headers).status_code
+                == 404
+            )
+            assert (
+                right.post(
+                    chat_url, json=project_chat_payload, headers=project_chat_headers
+                ).status_code
+                == 404
+            )
             assert (
                 left.put(
                     f"{project_files}/{scanned_id}", json={"linked": False}, headers=left_auth
@@ -544,6 +617,10 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
                 delete(portfolio_drafts).where(portfolio_drafts.c.workspace_id.in_(scopes))
             )
             conn.execute(delete(projects).where(projects.c.workspace_id.in_(scopes)))
+            conn.execute(
+                delete(order_status_history).where(order_status_history.c.workspace_id.in_(scopes))
+            )
+            conn.execute(delete(orders).where(orders.c.workspace_id.in_(scopes)))
             conn.execute(delete(sessions).where(sessions.c.user_id.in_(actors)))
             conn.execute(delete(memberships).where(memberships.c.user_id.in_(actors)))
             conn.execute(delete(workspaces).where(workspaces.c.id.in_(scopes)))

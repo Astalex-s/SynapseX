@@ -291,10 +291,11 @@ function OrderDialog({ url, workspaceId, id, canEdit, onClose, onSaved }: {
     </div>
     {loading && <p role="status">Загружаем заказ…</p>}
     {error && <p role="alert">{error}</p>}
-    {canEdit && base && <div className={common.actions}>
-      {projectId ? <a href={`#projects/${projectId}`}>Открыть связанный проект</a>
+    {base && id && <div className={common.actions}>
+      <a href={`#ai/order/${id}`}>Диалоги заказа</a>
+      {canEdit && (projectId ? <a href={`#projects/${projectId}`}>Открыть связанный проект</a>
         : <IconAction icon="child" label="Создать проект из сохранённого заказа"
-          disabled={busy || conflict} onClick={() => void convert()} />}
+          disabled={busy || conflict} onClick={() => void convert()} />)}
     </div>}
     {(conflict || (id && !loading && !base)) &&
       <button type="button" disabled={busy} onClick={() => void reload()}>Загрузить текущую версию</button>}

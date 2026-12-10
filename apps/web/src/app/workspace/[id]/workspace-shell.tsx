@@ -116,7 +116,8 @@ export function WorkspaceShell({ id }: { id: string }) {
   const detailsWidth = panePreview.detailsWidth ?? preferences.detailsWidth;
   const hash = useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
   const record = /^(projects|clients)\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(hash);
-  const section = record?.[1] ?? hash;
+  const conversation = /^ai\/(order|project)\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/.exec(hash);
+  const section = conversation ? "ai" : record?.[1] ?? hash;
   const current = isSection(section) ? section : "today";
 
   useEffect(() => {
@@ -316,7 +317,10 @@ export function WorkspaceShell({ id }: { id: string }) {
           ) : current === "knowledge" ? (
             <Knowledge key={id} workspaceId={id} canEdit={workspace.canEdit} />
           ) : current === "ai" ? (
-            <Conversations key={id} workspaceId={id} canEdit={workspace.canEdit} />
+            <Conversations key={hash} workspaceId={id} canEdit={workspace.canEdit}
+              context={conversation ? {
+                kind: conversation[1] === "order" ? "order" : "project", id: conversation[2],
+              } : undefined} />
           ) : (
             <p className={styles.muted}>Раздел пока недоступен.</p>
           )}

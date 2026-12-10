@@ -17,6 +17,8 @@ from synapsex.modules.planning.router import (
 from .conversations import (
     ChatMessage,
     Conversation,
+    ConversationContext,
+    ConversationContextNotFound,
     ConversationInput,
     ConversationNotFound,
     ConversationPage,
@@ -24,6 +26,11 @@ from .conversations import (
     MessageInput,
     MessagePage,
 )
+
+
+class ConversationQuery(ConversationContext):
+    after: UUID | None = None
+    limit: PageLimit = 25
 
 
 def conversation_router(
@@ -51,12 +58,16 @@ def conversation_router(
     def index(
         scope: UUID,
         response: Response,
+        query: Annotated[ConversationQuery, Query()],
         cookie: SessionCookie = None,
-        after: UUID | None = None,
-        limit: PageLimit = 25,
     ) -> ConversationPage:
         service, actor = authorize(scope, cookie, response)
-        return service.list(scope, actor, after, limit)
+        try:
+            return service.list(scope, actor, query.after, query.limit, query)
+        except ConversationContextNotFound as error:
+            raise ApiProblem(
+                404, "conversation_context_not_found", "Заказ или проект не найден"
+            ) from error
 
     @router.post("", operation_id="create_ai_conversation", status_code=201)
     def create(
@@ -70,7 +81,11 @@ def conversation_router(
     ) -> Conversation:
         service, actor = authorize(scope, cookie, response, (request_origin, csrf))
         try:
-            return service.create(scope, actor, key, payload.title)
+            return service.create(scope, actor, key, payload)
+        except ConversationContextNotFound as error:
+            raise ApiProblem(
+                404, "conversation_context_not_found", "Заказ или проект не найден"
+            ) from error
         except IdempotencyConflict as error:
             raise ApiProblem(
                 409, "idempotency_conflict", "Этот запрос уже создал другой диалог"
