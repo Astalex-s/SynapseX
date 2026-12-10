@@ -17,6 +17,8 @@ from synapsex.identity.router import identity_router
 from synapsex.identity.schema import memberships, sessions, users, workspaces
 from synapsex.identity.service import IdentityService
 from synapsex.modules.ai.accounting import BudgetedGateway
+from synapsex.modules.ai.conversation_router import conversation_router
+from synapsex.modules.ai.conversations import Conversations, conversations, messages
 from synapsex.modules.ai.gateway import Gateway, Model, ModelPrice, ProviderResult, Usage
 from synapsex.modules.ai.ledger import PostgresBudgetLedger, budgets, reservations
 from synapsex.modules.ai.router import generation_router
@@ -108,6 +110,7 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
         Gateway({model.id: model}, {"fixture": provider}), PostgresBudgetLedger(runtime)
     )
     api.include_router(generation_router(identity, gateway, ORIGIN))
+    api.include_router(conversation_router(identity, Conversations(runtime), ORIGIN))
     with owner.begin() as conn:
         conn.execute(insert(budgets).values(workspace_id=scope, currency="USD", amount=1))
     api.include_router(note_router(identity, Notes(runtime), ORIGIN))
@@ -131,6 +134,9 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             left_auth, right_auth = [
                 sign_in(client, actor) for client, actor in zip((left, right), actors, strict=True)
             ]
+            assert_personal_conversation(
+                left, right, f"{root}/ai/conversations", left_auth, right_auth
+            )
             ai_url = f"{root}/ai/generate"
             run_key = str(uuid4())
             request = {"model": "synthetic", "prompt": "Synthetic prompt", "max_output_tokens": 16}
@@ -515,6 +521,8 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             ]
     finally:
         with owner.begin() as conn:
+            conn.execute(delete(messages).where(messages.c.workspace_id.in_(scopes)))
+            conn.execute(delete(conversations).where(conversations.c.workspace_id.in_(scopes)))
             conn.execute(delete(reservations).where(reservations.c.workspace_id.in_(scopes)))
             conn.execute(delete(budgets).where(budgets.c.workspace_id.in_(scopes)))
             for table in links.values():
@@ -542,6 +550,45 @@ def test_project_links_preserve_task_visibility_and_bound_the_overview(tmp_path:
             conn.execute(delete(users).where(users.c.id.in_(actors)))
         runtime.dispose()
         owner.dispose()
+
+
+def assert_personal_conversation(
+    left: TestClient, right: TestClient, url: str, auth: dict[str, str], other_auth: dict[str, str]
+) -> None:
+    headers = {**auth, "Idempotency-Key": str(uuid4())}
+    payload = {"title": "Synthetic conversation"}
+    created = left.post(url, json=payload, headers=headers)
+    assert created.status_code == 201 and created.headers["Cache-Control"] == "no-store"
+    assert left.post(url, json=payload, headers=headers).json() == created.json()
+    endpoint = f"{url}/{created.json()['id']}/messages"
+    assert right.get(url).json()["items"] == []
+    assert right.get(endpoint).status_code == 404
+    assert (
+        right.post(
+            endpoint,
+            json={"body": "Forbidden"},
+            headers={
+                **other_auth,
+                "Idempotency-Key": str(uuid4()),
+            },
+        ).status_code
+        == 404
+    )
+    first = left.post(endpoint, json={"body": "Original text\nSecond line"}, headers=headers)
+    assert first.status_code == 201
+    assert (
+        left.post(endpoint, json={"body": first.json()["body"]}, headers=headers).json()
+        == first.json()
+    )
+    assert left.post(endpoint, json={"body": "Different"}, headers=headers).status_code == 409
+    second = left.post(
+        endpoint, json={"body": "Next"}, headers={**auth, "Idempotency-Key": str(uuid4())}
+    )
+    page = left.get(endpoint, params={"limit": 1}).json()
+    assert page["items"] == [second.json()]
+    assert left.get(endpoint, params={"before": page["next_cursor"]}).json()["items"] == [
+        first.json()
+    ]
 
 
 class SyntheticGeneration:

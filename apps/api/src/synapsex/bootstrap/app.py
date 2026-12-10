@@ -12,6 +12,8 @@ from synapsex.api_contract import ApiProblem, problem_responses, register_proble
 from synapsex.identity.database import database_url
 from synapsex.identity.router import identity_router
 from synapsex.identity.service import IdentityService
+from synapsex.modules.ai.conversation_router import conversation_router
+from synapsex.modules.ai.conversations import Conversations
 from synapsex.modules.ai.router import generation_router
 from synapsex.modules.crm.clients import ClientService
 from synapsex.modules.crm.orders import OrderService
@@ -74,6 +76,11 @@ vault = Vault(engine, Keyring.from_file(key_file)) if engine is not None and key
 register_problem_handlers(app)
 app.include_router(identity_router(identity, public_origin))
 app.include_router(generation_router(identity, None, public_origin))
+app.include_router(
+    conversation_router(
+        identity, Conversations(engine) if engine is not None else None, public_origin
+    )
+)
 app.include_router(inbox_router(identity, inbox, public_origin))
 app.include_router(task_router(identity, tasks, public_origin))
 app.include_router(calendar_event_router(identity, events, public_origin))
